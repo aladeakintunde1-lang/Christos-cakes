@@ -65,7 +65,8 @@ import {
   deleteInvoice,
   createInvoiceFromOrder,
   generateInvoiceNumber,
-  getInvoiceByOrderId
+  getInvoiceByOrderId,
+  refreshDraftInvoiceFromOrder
 } from '../utils/storage';
 import { InvoiceModal } from './InvoiceModal';
 import {
@@ -475,7 +476,20 @@ const AdminPortal: React.FC = () => {
   };
 
   const handleOpenInvoiceModal = (inv: Invoice) => {
-    setSelectedInvoice(inv);
+    let targetInv = inv;
+    if (inv.status === 'Draft' && (inv.subtotal || 0) === 0) {
+      const linkedOrder = orders.find(
+        o => o.id === inv.orderId || o.orderNumber === inv.orderNumber
+      );
+      if (linkedOrder) {
+        const refreshed = refreshDraftInvoiceFromOrder(linkedOrder);
+        if (refreshed) {
+          targetInv = refreshed;
+          setInvoices(getInvoices());
+        }
+      }
+    }
+    setSelectedInvoice(targetInv);
     setIsInvoiceModalOpen(true);
   };
 
@@ -2334,6 +2348,7 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                             const base = parseFloat(e.target.value) || 0;
                             const fee = order.deliveryFee || 0;
                             await updateOrderPrice(order.id, base + fee, fee);
+                            refreshDraftInvoiceFromOrder({ ...order, totalPrice: base + fee, deliveryFee: fee }, true);
                             await refreshData();
                             setLastAction('Price updated');
                             setTimeout(() => setLastAction(null), 2000);
@@ -2350,6 +2365,7 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                             const fee = parseFloat(e.target.value) || 0;
                             const base = (order.totalPrice || 0) - (order.deliveryFee || 0);
                             await updateOrderPrice(order.id, base + fee, fee);
+                            refreshDraftInvoiceFromOrder({ ...order, totalPrice: base + fee, deliveryFee: fee }, true);
                             await refreshData();
                             setLastAction('Delivery fee updated');
                             setTimeout(() => setLastAction(null), 2000);
@@ -2520,6 +2536,18 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
           }}
           onViewPrint={(inv) => {
             navigate(`/invoice/${inv.id}`);
+          }}
+          onSyncFromOrder={() => {
+            const linkedOrder = orders.find(
+              o => o.id === selectedInvoice.orderId || o.orderNumber === selectedInvoice.orderNumber
+            );
+            if (!linkedOrder) return null;
+            const synced = refreshDraftInvoiceFromOrder(linkedOrder, true);
+            if (synced) {
+              void refreshData();
+              return synced;
+            }
+            return null;
           }}
         />
       )}

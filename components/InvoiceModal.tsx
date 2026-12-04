@@ -13,10 +13,11 @@ import {
   DollarSign, 
   CreditCard,
   Calendar,
-  AlertCircle
+  AlertCircle,
+  RefreshCw
 } from 'lucide-react';
 import { Invoice, InvoiceItem, InvoiceStatus } from '../types';
-import { saveInvoice, generateInvoiceNumber } from '../utils/storage';
+import { saveInvoice } from '../utils/storage';
 
 interface Props {
   isOpen: boolean;
@@ -24,6 +25,7 @@ interface Props {
   initialInvoice: Invoice;
   onInvoiceSaved: (invoice: Invoice) => void;
   onViewPrint?: (invoice: Invoice) => void;
+  onSyncFromOrder?: () => Invoice | null;
 }
 
 export const InvoiceModal: React.FC<Props> = ({
@@ -31,15 +33,20 @@ export const InvoiceModal: React.FC<Props> = ({
   onClose,
   initialInvoice,
   onInvoiceSaved,
-  onViewPrint
+  onViewPrint,
+  onSyncFromOrder
 }) => {
   const [invoice, setInvoice] = useState<Invoice>(initialInvoice);
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | null; message: string }>({ type: null, message: '' });
+  const [unitDrafts, setUnitDrafts] = useState<Record<number, string>>({});
+  const [totalDrafts, setTotalDrafts] = useState<Record<number, string>>({});
 
   useEffect(() => {
     setInvoice(initialInvoice);
     setFeedback({ type: null, message: '' });
+    setUnitDrafts({});
+    setTotalDrafts({});
   }, [initialInvoice, isOpen]);
 
   if (!isOpen) return null;
@@ -53,13 +60,28 @@ export const InvoiceModal: React.FC<Props> = ({
     deliveryCharge: number,
     otherFees: number
   ) => {
-    const subtotal = items.reduce((sum, item) => sum + (Number(item.quantity) * Number(item.unitPrice)), 0);
-    const discountAmount = discountType === 'percentage' 
-      ? (subtotal * (Number(discountValue) / 100)) 
-      : Math.min(subtotal, Number(discountValue));
+    const subtotal = Number(
+      items
+        .reduce((sum, item) => {
+          const lineTotal =
+            typeof item.total === 'number' && !Number.isNaN(item.total)
+              ? item.total
+              : Number(item.quantity || 0) * Number(item.unitPrice || 0);
+          return sum + lineTotal;
+        }, 0)
+        .toFixed(2)
+    );
+    const discountAmount = Number(
+      (discountType === 'percentage'
+        ? subtotal * (Number(discountValue) / 100)
+        : Math.min(subtotal, Number(discountValue))
+      ).toFixed(2)
+    );
     const discountedSubtotal = Math.max(0, subtotal - discountAmount);
-    const taxAmount = discountedSubtotal * (Number(taxRate) / 100);
-    const total = Math.max(0, discountedSubtotal + taxAmount + Number(deliveryCharge) + Number(otherFees));
+    const taxAmount = Number((discountedSubtotal * (Number(taxRate) / 100)).toFixed(2));
+    const total = Number(
+      Math.max(0, discountedSubtotal + taxAmount + Number(deliveryCharge) + Number(otherFees)).toFixed(2)
+    );
 
     return {
       subtotal,
@@ -71,8 +93,50 @@ export const InvoiceModal: React.FC<Props> = ({
 
   const handleItemChange = (index: number, field: keyof InvoiceItem, value: any) => {
     const newItems = [...invoice.items];
-    const targetItem = { ...newItems[index], [field]: value };
-    targetItem.total = Number(targetItem.quantity || 0) * Number(targetItem.unitPrice || 0);
+    const targetItem = { ...newItems[index] };
+
+    if (field === 'description') {
+      targetItem.description = value;
+    } else if (field === 'total') {
+      const safeTotal = Math.max(0, Number(value) || 0);
+      const qty = Number(targetItem.quantity || 0);
+      targetItem.total = safeTotal;
+      targetItem.unitPrice = qty > 0 ? Number((safeTotal / qty).toFixed(4)) : safeTotal;
+      setUnitDrafts(prev => {
+        const next = { ...prev };
+        delete next[index];
+        return next;
+      });
+    } else if (field === 'unitPrice') {
+      const safeUnit = Math.max(0, Number(value) || 0);
+      const qty = Number(targetItem.quantity || 0);
+      targetItem.unitPrice = safeUnit;
+      targetItem.total = Number((qty * safeUnit).toFixed(2));
+      setTotalDrafts(prev => {
+        const next = { ...prev };
+        delete next[index];
+        return next;
+      });
+    } else if (field === 'quantity') {
+      const safeQty = Math.max(1, Number(value) || 1);
+      targetItem.quantity = safeQty;
+      if (Number(targetItem.unitPrice || 0) > 0) {
+        targetItem.total = Number((safeQty * Number(targetItem.unitPrice || 0)).toFixed(2));
+        setTotalDrafts(prev => {
+          const next = { ...prev };
+          delete next[index];
+          return next;
+        });
+      } else if (Number(targetItem.total || 0) > 0) {
+        targetItem.unitPrice = Number((Number(targetItem.total) / safeQty).toFixed(4));
+        setUnitDrafts(prev => {
+          const next = { ...prev };
+          delete next[index];
+          return next;
+        });
+      }
+    }
+
     newItems[index] = targetItem;
 
     const calc = recalculateTotals(
@@ -89,6 +153,25 @@ export const InvoiceModal: React.FC<Props> = ({
       items: newItems,
       ...calc
     }));
+  };
+
+  const handleSyncOrderPricesClick = () => {
+    if (!onSyncFromOrder) return;
+    const synced = onSyncFromOrder();
+    if (synced) {
+      setInvoice(synced);
+      setUnitDrafts({});
+      setTotalDrafts({});
+      setFeedback({
+        type: 'success',
+        message: '✓ Order prices synced and Unit Prices divided by quantity.'
+      });
+    } else {
+      setFeedback({
+        type: 'error',
+        message: 'No linked order prices found to sync.'
+      });
+    }
   };
 
   const handleAddItem = () => {
@@ -203,6 +286,17 @@ export const InvoiceModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {onSyncFromOrder && invoice.orderId && (
+              <button
+                type="button"
+                onClick={handleSyncOrderPricesClick}
+                className="bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 p-3 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer"
+                title="Pull prices from linked order and divide by quantity"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span className="hidden sm:inline">Sync Order Prices</span>
+              </button>
+            )}
             {onViewPrint && (
               <button
                 type="button"
@@ -317,10 +411,15 @@ export const InvoiceModal: React.FC<Props> = ({
 
           {/* Line Items Table */}
           <div>
-            <div className="flex justify-between items-center mb-3">
-              <h3 className="text-xs font-black uppercase text-slate-900 tracking-wider">
-                Itemized Order Specifications & Services
-              </h3>
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+              <div>
+                <h3 className="text-xs font-black uppercase text-slate-900 tracking-wider">
+                  Itemized Order Specifications & Services
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Insert the line Total (£) to automatically divide Price ÷ Qty into Unit Price (£), or edit Unit Price directly.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={handleAddItem}
@@ -335,10 +434,10 @@ export const InvoiceModal: React.FC<Props> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase tracking-widest text-slate-400">
-                    <th className="py-4 px-6 w-1/2">Description / Specification</th>
+                    <th className="py-4 px-6 w-2/5">Description / Specification</th>
                     <th className="py-4 px-4 text-center w-20">Qty</th>
-                    <th className="py-4 px-4 text-right w-32">Unit Price (£)</th>
-                    <th className="py-4 px-4 text-right w-32">Total (£)</th>
+                    <th className="py-4 px-4 text-right w-36">Unit Price (£)</th>
+                    <th className="py-4 px-4 text-right w-36">Total (£)</th>
                     <th className="py-4 px-4 text-center w-12"></th>
                   </tr>
                 </thead>
@@ -359,21 +458,58 @@ export const InvoiceModal: React.FC<Props> = ({
                           min="1"
                           className="w-16 p-2 bg-slate-50 focus:bg-white rounded-xl border border-slate-200 text-center text-xs font-bold outline-none"
                           value={item.quantity}
-                          onChange={e => handleItemChange(idx, 'quantity', parseInt(e.target.value) || 1)}
+                          onChange={e => handleItemChange(idx, 'quantity', parseInt(e.target.value, 10) || 1)}
                         />
                       </td>
                       <td className="p-4 px-4 text-right">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          className="w-24 p-2 bg-slate-50 focus:bg-white rounded-xl border border-slate-200 text-right text-xs font-bold outline-none font-mono"
-                          value={item.unitPrice}
-                          onChange={e => handleItemChange(idx, 'unitPrice', parseFloat(e.target.value) || 0)}
-                        />
+                        <div className="inline-flex items-center bg-slate-50 focus-within:bg-white rounded-xl border border-slate-200 focus-within:border-pink-300 px-2.5 py-1.5">
+                          <span className="text-[11px] font-bold text-slate-400 mr-1">£</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            className="w-20 bg-transparent text-right text-xs font-bold outline-none font-mono text-slate-800"
+                            value={unitDrafts[idx] ?? String(Number((item.unitPrice || 0).toFixed(4)))}
+                            onChange={e => {
+                              const raw = e.target.value;
+                              setUnitDrafts(prev => ({ ...prev, [idx]: raw }));
+                              const parsed = parseFloat(raw);
+                              handleItemChange(idx, 'unitPrice', Number.isNaN(parsed) ? 0 : parsed);
+                            }}
+                            onBlur={() => {
+                              setUnitDrafts(prev => {
+                                const next = { ...prev };
+                                delete next[idx];
+                                return next;
+                              });
+                            }}
+                          />
+                        </div>
                       </td>
-                      <td className="p-4 px-4 text-right font-mono font-bold text-slate-900">
-                        £{(item.total || 0).toFixed(2)}
+                      <td className="p-4 px-4 text-right">
+                        <div className="inline-flex items-center bg-pink-50/50 focus-within:bg-white rounded-xl border border-pink-200 focus-within:border-pink-400 px-2.5 py-1.5">
+                          <span className="text-[11px] font-bold text-pink-500 mr-1">£</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            className="w-24 bg-transparent text-right text-xs font-bold outline-none font-mono text-slate-900"
+                            value={totalDrafts[idx] ?? Number(item.total || 0).toFixed(2)}
+                            onChange={e => {
+                              const raw = e.target.value;
+                              setTotalDrafts(prev => ({ ...prev, [idx]: raw }));
+                              const parsed = parseFloat(raw);
+                              handleItemChange(idx, 'total', Number.isNaN(parsed) ? 0 : parsed);
+                            }}
+                            onBlur={() => {
+                              setTotalDrafts(prev => {
+                                const next = { ...prev };
+                                delete next[idx];
+                                return next;
+                              });
+                            }}
+                          />
+                        </div>
                       </td>
                       <td className="p-4 px-4 text-center">
                         {invoice.items.length > 1 && (

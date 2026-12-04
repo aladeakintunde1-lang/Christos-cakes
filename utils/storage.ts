@@ -528,31 +528,84 @@ export const generateInvoiceNumber = (): string => {
   return `INV-${currentYear}-${String(nextSeq).padStart(3, '0')}`;
 };
 
-export const createInvoiceFromOrder = (order: Order): Invoice => {
-  const existing = getInvoiceByOrderId(order.id);
-  if (existing) return existing;
-
-  const orderNum = order.orderNumber || (order.id ? `ORD-${order.id.slice(0, 6).toUpperCase()}` : `ORD-${Math.floor(100000 + Math.random() * 900000)}`);
+export const buildInvoiceItemsFromOrder = (order: Order): InvoiceItem[] => {
   const items: InvoiceItem[] = [];
-
   const storedPastries = getStoredPastries() || PASTRIES;
-  const resolvePastryLine = (p: any) => {
+  const baseOrderPrice = Math.max(0, Number(order.totalPrice || 0) - Number(order.deliveryFee || 0));
+
+  const pastryLines = (order.pastries || []).map((p: any, idx: number) => {
     const def = storedPastries.find((pd: any) => pd.id === p.id);
-    const qty = p.quantity || 0;
-    const total =
-      typeof p.totalPrice === 'number'
-        ? p.totalPrice
-        : typeof p.unitPrice === 'number'
-        ? Number((p.unitPrice * qty).toFixed(2))
-        : Number((((def as any)?.price || 0) * qty).toFixed(2));
-    const unitPrice =
-      typeof p.unitPrice === 'number'
-        ? p.unitPrice
-        : qty > 0
-        ? Number((total / qty).toFixed(2))
-        : total;
-    return { qty, unitPrice, total };
-  };
+    const qty = Math.max(0, Number(p.quantity) || 0);
+    const isCustomMode =
+      p.orderMode === 'custom' ||
+      (typeof p.name === 'string' && p.name.includes('Custom Snack Qty'));
+
+    let total = 0;
+    let unitPrice = 0;
+    let hasExplicitPrice = false;
+
+    if (typeof p.totalPrice === 'number' && p.totalPrice > 0) {
+      total = Number(p.totalPrice.toFixed(2));
+      unitPrice = qty > 0 ? Number((total / qty).toFixed(4)) : total;
+      hasExplicitPrice = true;
+    } else if (typeof p.unitPrice === 'number' && p.unitPrice > 0) {
+      unitPrice = Number(p.unitPrice.toFixed(4));
+      total = Number((unitPrice * qty).toFixed(2));
+      hasExplicitPrice = true;
+    } else if (!p.isCustomPrice && p.totalPrice === undefined && def && Number((def as any).price || 0) > 0) {
+      const catalogPrice = Number((def as any).price || 0);
+      const packMatch = typeof (def as any).name === 'string'
+        ? ((def as any).name.match(/Pack of (\d+)/i) || (def as any).name.match(/(\d+)\s*pcs/i))
+        : null;
+      const packSize = packMatch ? parseInt(packMatch[1], 10) : 0;
+      const perUnit = isCustomMode && packSize > 0 ? catalogPrice / packSize : catalogPrice;
+      unitPrice = Number(perUnit.toFixed(4));
+      total = Number((perUnit * qty).toFixed(2));
+      hasExplicitPrice = total > 0;
+    }
+
+    return {
+      idx,
+      name: p.name || (def as any)?.name || 'Artisanal Pastry',
+      qty,
+      unitPrice,
+      total,
+      hasExplicitPrice
+    };
+  });
+
+  // If this is a Pastries order (or Both without cake pricing) and order.totalPrice has an inserted base price,
+  // ensure unpriced or order-level-priced snack items receive their share and compute price / quantity.
+  if (order.category === 'Pastries' && pastryLines.length > 0 && baseOrderPrice > 0) {
+    const resolvedSum = pastryLines.reduce((sum, l) => sum + l.total, 0);
+    const unpricedLines = pastryLines.filter(l => !l.hasExplicitPrice && (l.qty > 0 || pastryLines.length === 1));
+
+    const distributeProportionally = (targets: typeof pastryLines, amountToDistribute: number) => {
+      if (targets.length === 0 || amountToDistribute <= 0) return;
+      const totalQty = targets.reduce((sum, l) => sum + (l.qty > 0 ? l.qty : 1), 0);
+      let allocated = 0;
+
+      targets.forEach((line, i) => {
+        const isLast = i === targets.length - 1;
+        const weight = (line.qty > 0 ? line.qty : 1) / (totalQty || 1);
+        const share = isLast
+          ? Number(Math.max(0, amountToDistribute - allocated).toFixed(2))
+          : Number((amountToDistribute * weight).toFixed(2));
+        allocated = Number((allocated + share).toFixed(2));
+        line.total = share;
+        line.unitPrice = line.qty > 0 ? Number((share / line.qty).toFixed(4)) : share;
+        line.hasExplicitPrice = true;
+      });
+    };
+
+    if (resolvedSum === 0) {
+      distributeProportionally(pastryLines, baseOrderPrice);
+    } else if (unpricedLines.length > 0 && baseOrderPrice > resolvedSum) {
+      distributeProportionally(unpricedLines, Number((baseOrderPrice - resolvedSum).toFixed(2)));
+    } else if (unpricedLines.length === 0 && Math.abs(baseOrderPrice - resolvedSum) > 0.01) {
+      distributeProportionally(pastryLines, baseOrderPrice);
+    }
+  }
 
   // Cake line item
   if (order.category === 'Cake' || order.category === 'Both') {
@@ -564,38 +617,109 @@ export const createInvoiceFromOrder = (order: Order): Invoice => {
       order.messageOnCake ? `Calligraphy: "${order.messageOnCake}"` : ''
     ].filter(Boolean).join(' · ');
 
-    const pastryTotal = (order.pastries || []).reduce((sum, p) => sum + resolvePastryLine(p).total, 0);
-    const cakePrice = (order.totalPrice || 0) - (order.deliveryFee || 0) - pastryTotal;
-    const finalCakePrice = Math.max(0, cakePrice);
+    const pastryTotal = pastryLines.reduce((sum, p) => sum + p.total, 0);
+    const cakePrice = Math.max(0, Number((baseOrderPrice - pastryTotal).toFixed(2)));
 
     items.push({
       id: 'item_cake_' + Date.now(),
       description: cakeDesc || 'Artisanal Bespoke Celebration Cake',
       quantity: 1,
-      unitPrice: finalCakePrice,
-      total: finalCakePrice
+      unitPrice: cakePrice,
+      total: cakePrice
     });
   }
 
   // Pastry items
-  if (order.pastries && order.pastries.length > 0) {
-    order.pastries.forEach((p, idx) => {
-      const { qty, unitPrice, total } = resolvePastryLine(p);
-      if (qty > 0 || total > 0) {
+  if (pastryLines.length > 0) {
+    pastryLines.forEach((p, idx) => {
+      if (p.qty > 0 || p.total > 0) {
+        const safeQty = p.qty || 1;
+        const safeTotal = Number((p.total || 0).toFixed(2));
+        const safeUnit = safeTotal > 0 ? Number((safeTotal / safeQty).toFixed(4)) : p.unitPrice;
         items.push({
           id: `item_pastry_${idx}_${Date.now()}`,
           description: `Handmade Luxury Pastries: ${p.name}`,
-          quantity: qty || 1,
-          unitPrice,
-          total
+          quantity: safeQty,
+          unitPrice: safeUnit,
+          total: safeTotal
         });
       }
     });
   }
 
-  const subtotal = items.reduce((sum, it) => sum + it.total, 0);
+  return items;
+};
+
+export const refreshDraftInvoiceFromOrder = (order: Order, forceRefresh = false): Invoice | null => {
+  const existing = getInvoiceByOrderId(order.id);
+  if (!existing) return null;
+  if (existing.status !== 'Draft' && !forceRefresh) return existing;
+
+  const newItems = buildInvoiceItemsFromOrder(order);
+  if (newItems.length === 0) return existing;
+
+  const subtotal = Number(newItems.reduce((sum, it) => sum + (Number(it.total) || 0), 0).toFixed(2));
+  const deliveryCharge =
+    typeof order.deliveryFee === 'number' && (order.deliveryFee > 0 || forceRefresh)
+      ? order.deliveryFee
+      : Number(existing.deliveryCharge || 0);
+  const discountValue = Number(existing.discountValue || 0);
+  const discountAmount = existing.discountType === 'percentage'
+    ? Number((subtotal * (discountValue / 100)).toFixed(2))
+    : Math.min(subtotal, discountValue);
+  const discountedSubtotal = Math.max(0, subtotal - discountAmount);
+  const taxRate = Number(existing.taxRate || 0);
+  const taxAmount = Number((discountedSubtotal * (taxRate / 100)).toFixed(2));
+  const otherFees = Number(existing.otherFees || 0);
+  const total = Number(Math.max(0, discountedSubtotal + taxAmount + deliveryCharge + otherFees).toFixed(2));
+
+  const updatedInvoice: Invoice = {
+    ...existing,
+    items: newItems,
+    subtotal,
+    discountAmount,
+    taxAmount,
+    deliveryCharge,
+    total,
+    updatedAt: new Date().toISOString()
+  };
+
+  const invoices = getInvoices();
+  const idx = invoices.findIndex(i => i.id === existing.id || i.invoiceNumber === existing.invoiceNumber);
+  if (idx !== -1) {
+    invoices[idx] = updatedInvoice;
+    try {
+      localStorage.setItem(INVOICES_KEY, JSON.stringify(invoices));
+      window.dispatchEvent(new Event('invoices_updated'));
+    } catch (e) {
+      console.warn('Failed to persist refreshed draft invoice:', e);
+    }
+    try {
+      void supabase.from('invoices').upsert(updatedInvoice);
+    } catch (err) {
+      console.warn('Supabase draft refresh sync note:', err);
+    }
+  }
+
+  return updatedInvoice;
+};
+
+export const createInvoiceFromOrder = (order: Order): Invoice => {
+  const existing = getInvoiceByOrderId(order.id);
+  if (existing) {
+    if (existing.status === 'Draft' && (existing.subtotal || 0) === 0) {
+      const refreshed = refreshDraftInvoiceFromOrder(order);
+      if (refreshed) return refreshed;
+    }
+    return existing;
+  }
+
+  const orderNum = order.orderNumber || (order.id ? `ORD-${order.id.slice(0, 6).toUpperCase()}` : `ORD-${Math.floor(100000 + Math.random() * 900000)}`);
+  const items = buildInvoiceItemsFromOrder(order);
+
+  const subtotal = Number(items.reduce((sum, it) => sum + it.total, 0).toFixed(2));
   const deliveryCharge = order.deliveryFee || 0;
-  const total = subtotal + deliveryCharge;
+  const total = Number((subtotal + deliveryCharge).toFixed(2));
 
   return {
     id: 'inv_' + Math.random().toString(36).substring(2, 10),

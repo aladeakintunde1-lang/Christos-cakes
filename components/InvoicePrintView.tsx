@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Printer, ChevronLeft, Download, CheckCircle, ShieldCheck, Mail, Phone, MapPin, CreditCard } from 'lucide-react';
-import { getInvoiceById, getOwnerSettings, getLogoUrl } from '../utils/storage';
+import { getInvoiceById, getOwnerSettings, getLogoUrl, getOrders, refreshDraftInvoiceFromOrder } from '../utils/storage';
 import { Invoice, OwnerProfile } from '../types';
 import { PICKUP_ADDRESS, SHOP_POSTCODE, LOGO_URL } from '../constants';
 
@@ -16,6 +16,16 @@ export const InvoicePrintView: React.FC = () => {
     if (invoiceId) {
       const found = getInvoiceById(invoiceId);
       if (found) {
+        if (found.status === 'Draft' && (found.subtotal || 0) === 0) {
+          const linkedOrder = getOrders().find(
+            o => o.id === found.orderId || o.orderNumber === found.orderNumber
+          );
+          if (linkedOrder) {
+            const refreshed = refreshDraftInvoiceFromOrder(linkedOrder);
+            setInvoice(refreshed || found);
+            return;
+          }
+        }
         setInvoice(found);
       }
     }

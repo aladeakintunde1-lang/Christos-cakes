@@ -67,6 +67,7 @@ const OrderForm: React.FC = () => {
   });
 
   const [pastryModes, setPastryModes] = useState<Record<string, 'pack' | 'custom'>>({});
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [customSnackName, setCustomSnackName] = useState('');
   const [customSnackQty, setCustomSnackQty] = useState<string>('');
   const [customSnackPrice, setCustomSnackPrice] = useState<string>('');
@@ -162,10 +163,12 @@ const OrderForm: React.FC = () => {
         if (newQuantity === 0 && !existing.isCustomPrice) {
           return { ...prev, pastries: currentPastries.filter(p => p.id !== pastryDef.id) };
         }
-        const unit = existing.unitPrice ?? defaultUnit;
         const nextTotal = existing.isCustomPrice
-          ? existing.totalPrice
-          : Number((unit * newQuantity).toFixed(2));
+          ? (existing.totalPrice ?? 0)
+          : Number((defaultUnit * newQuantity).toFixed(2));
+        const unit = existing.isCustomPrice
+          ? (newQuantity > 0 ? Number((nextTotal / newQuantity).toFixed(4)) : nextTotal)
+          : defaultUnit;
         return {
           ...prev,
           pastries: currentPastries.map(p =>
@@ -221,10 +224,12 @@ const OrderForm: React.FC = () => {
       }
 
       if (existing) {
-        const unit = existing.unitPrice ?? defaultUnit;
         const nextTotal = existing.isCustomPrice
-          ? existing.totalPrice
-          : Number((unit * newQuantity).toFixed(2));
+          ? (existing.totalPrice ?? 0)
+          : Number((defaultUnit * newQuantity).toFixed(2));
+        const unit = existing.isCustomPrice
+          ? (newQuantity > 0 ? Number((nextTotal / newQuantity).toFixed(4)) : nextTotal)
+          : defaultUnit;
         return {
           ...prev,
           pastries: currentPastries.map(p =>
@@ -260,41 +265,51 @@ const OrderForm: React.FC = () => {
     });
   };
 
+  const resetPastryPrice = (pastryDef: any) => {
+    setPriceDrafts(prev => {
+      const copy = { ...prev };
+      delete copy[pastryDef.id];
+      return copy;
+    });
+    const mode = pastryModes[pastryDef.id] || (Number(pastryDef?.price || 0) === 0 ? 'custom' : 'pack');
+    const defaultUnit = getDefaultUnitPrice(pastryDef, mode);
+    setOrder(prev => {
+      const currentPastries = prev.pastries || [];
+      const existing = currentPastries.find(p => p.id === pastryDef.id);
+      if (!existing) return prev;
+      if (existing.quantity === 0) {
+        return { ...prev, pastries: currentPastries.filter(p => p.id !== pastryDef.id) };
+      }
+      return {
+        ...prev,
+        pastries: currentPastries.map(p =>
+          p.id === pastryDef.id
+            ? {
+                ...p,
+                isCustomPrice: false,
+                unitPrice: defaultUnit,
+                totalPrice: Number((defaultUnit * existing.quantity).toFixed(2))
+              }
+            : p
+        )
+      };
+    });
+  };
+
   const setPastryPrice = (pastryDef: any, rawPrice: string) => {
+    setPriceDrafts(prev => ({ ...prev, [pastryDef.id]: rawPrice }));
     const mode = pastryModes[pastryDef.id] || (Number(pastryDef?.price || 0) === 0 ? 'custom' : 'pack');
     const displayName =
       mode === 'custom' && extractPackSize(pastryDef.name)
         ? `${getBaseSnackName(pastryDef.name)} (Custom Snack Qty)`
         : pastryDef.name;
-    const defaultUnit = getDefaultUnitPrice(pastryDef, mode);
+
+    const parsedPrice = parseFloat(rawPrice);
+    const safePrice = rawPrice.trim() === '' || Number.isNaN(parsedPrice) ? 0 : Math.max(0, parsedPrice);
 
     setOrder(prev => {
       const currentPastries = prev.pastries || [];
       const existing = currentPastries.find(p => p.id === pastryDef.id);
-
-      if (rawPrice.trim() === '') {
-        if (!existing) return prev;
-        if (existing.quantity === 0) {
-          return { ...prev, pastries: currentPastries.filter(p => p.id !== pastryDef.id) };
-        }
-        const autoTotal = Number((defaultUnit * existing.quantity).toFixed(2));
-        return {
-          ...prev,
-          pastries: currentPastries.map(p =>
-            p.id === pastryDef.id
-              ? {
-                  ...p,
-                  isCustomPrice: false,
-                  unitPrice: defaultUnit,
-                  totalPrice: autoTotal
-                }
-              : p
-          )
-        };
-      }
-
-      const parsedPrice = parseFloat(rawPrice);
-      const safePrice = Number.isNaN(parsedPrice) ? 0 : Math.max(0, parsedPrice);
 
       if (existing) {
         const qty = existing.quantity || 0;
@@ -307,7 +322,7 @@ const OrderForm: React.FC = () => {
                   name: displayName,
                   orderMode: mode,
                   totalPrice: safePrice,
-                  unitPrice: qty > 0 ? Number((safePrice / qty).toFixed(2)) : safePrice,
+                  unitPrice: qty > 0 ? Number((safePrice / qty).toFixed(4)) : safePrice,
                   isCustomPrice: true
                 }
               : p
@@ -422,10 +437,19 @@ const OrderForm: React.FC = () => {
 
   const handleFinish = async () => {
     setLoading(true);
-    const cleanedPastries = (order.pastries || []).filter(
-      p => (p.quantity || 0) > 0 || (p.totalPrice || 0) > 0
-    );
-    const pastryTotal = cleanedPastries.reduce((sum, p) => sum + getPastryItemTotal(p), 0);
+    const cleanedPastries = (order.pastries || [])
+      .filter(p => (p.quantity || 0) > 0 || (p.totalPrice || 0) > 0)
+      .map(p => {
+        const qty = p.quantity || 0;
+        const lineTotal = getPastryItemTotal(p);
+        const unitPrice = qty > 0 ? Number((lineTotal / qty).toFixed(4)) : lineTotal;
+        return {
+          ...p,
+          totalPrice: lineTotal,
+          unitPrice
+        };
+      });
+    const pastryTotal = cleanedPastries.reduce((sum, p) => sum + (p.totalPrice || 0), 0);
     const finalOrder = {
       ...order,
       pastries: cleanedPastries,
@@ -1036,11 +1060,18 @@ const OrderForm: React.FC = () => {
                   pastryModes[pastry.id] ||
                   (hasPackOption ? 'pack' : 'custom');
                 const defaultUnit = getDefaultUnitPrice(pastry, currentMode);
-                const displayedPrice = selected?.isCustomPrice
-                  ? selected.totalPrice
-                  : quantity > 0 && defaultUnit > 0
-                  ? Number((defaultUnit * quantity).toFixed(2))
-                  : undefined;
+                const displayedPrice =
+                  priceDrafts[pastry.id] !== undefined
+                    ? priceDrafts[pastry.id]
+                    : selected?.isCustomPrice
+                    ? String(selected.totalPrice ?? '')
+                    : quantity > 0 && defaultUnit > 0
+                    ? String(Number((defaultUnit * quantity).toFixed(2)))
+                    : '';
+                const numericDisplayedPrice = parseFloat(displayedPrice) || 0;
+                const unitPreview = quantity > 0 && numericDisplayedPrice > 0
+                  ? numericDisplayedPrice / quantity
+                  : 0;
                 const isActive = quantity > 0 || (selected?.totalPrice || 0) > 0;
                 
                 return (
@@ -1138,7 +1169,7 @@ const OrderForm: React.FC = () => {
                           {selected?.isCustomPrice && Number(pastry.price || 0) > 0 && (
                             <button
                               type="button"
-                              onClick={() => setPastryPrice(pastry, '')}
+                              onClick={() => resetPastryPrice(pastry)}
                               className="text-[9px] font-bold text-pink-600 hover:underline cursor-pointer"
                             >
                               Reset
@@ -1151,12 +1182,17 @@ const OrderForm: React.FC = () => {
                             type="number"
                             min="0"
                             step="0.01"
-                            value={displayedPrice !== undefined ? displayedPrice : ''}
+                            value={displayedPrice}
                             onChange={(e) => setPastryPrice(pastry, e.target.value)}
                             className="w-full font-bold text-slate-800 tabular-nums bg-transparent border-none outline-none focus:ring-0 text-sm"
                             placeholder="0.00"
                           />
                         </div>
+                        {unitPreview > 0 && (
+                          <p className="text-[10px] font-semibold text-slate-400 mt-1">
+                            £{unitPreview.toFixed(2)} per {currentMode === 'custom' || !hasPackOption ? 'snack' : 'pack'}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
