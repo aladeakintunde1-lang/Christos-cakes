@@ -23,8 +23,7 @@ export const INSTAGRAM_URL = 'https://www.instagram.com/Christoscakes_events/';
 
 export const ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD || 'cake'; // Fallback for local dev only
 
-// Replace this URL with the actual URL of your uploaded logo
-export const LOGO_URL = 'https://picsum.photos/seed/christos-cakes-logo/400/400'; 
+export const LOGO_URL = '/assets/aistudio/image_25b19251.png';
 
 export const PASTRIES = [
   { id: 'puffpuff', name: 'Puffpuff (Pack of 50)', description: 'Traditional sweet fried dough balls - £25 per pack', price: 25 },

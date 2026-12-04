@@ -58,13 +58,17 @@
 
 @media print {
   @page {
-    margin: 0;
-    size: auto;
+    margin: 7mm;
+    size: A4 portrait;
   }
+  html,
   body {
+    height: auto !important;
     background: white !important;
     padding: 0 !important;
     margin: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .print-no-bg {
     background: transparent !important;

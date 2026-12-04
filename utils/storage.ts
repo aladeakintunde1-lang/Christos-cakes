@@ -399,7 +399,9 @@ export const getSettings = () => {
 
 export const getLogoUrl = (): string | null => {
   try {
-    return localStorage.getItem(SETTINGS_KEY);
+    const stored = localStorage.getItem(SETTINGS_KEY);
+    if (!stored || stored.includes('picsum.photos')) return null;
+    return stored;
   } catch (e) {
     return null;
   }
