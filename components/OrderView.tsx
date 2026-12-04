@@ -313,15 +313,25 @@ const OrderView: React.FC = () => {
                 <>
                   {order.pastries?.map((pastry) => {
                     const pastryDef = PASTRIES.find(p => p.id === pastry.id);
-                    const rate = pastryDef?.price || 0;
-                    const amount = rate * pastry.quantity;
+                    const amount =
+                      typeof pastry.totalPrice === 'number'
+                        ? pastry.totalPrice
+                        : typeof pastry.unitPrice === 'number'
+                        ? pastry.unitPrice * pastry.quantity
+                        : (pastryDef?.price || 0) * pastry.quantity;
+                    const rate =
+                      typeof pastry.unitPrice === 'number'
+                        ? pastry.unitPrice
+                        : pastry.quantity > 0 && amount > 0
+                        ? amount / pastry.quantity
+                        : (pastryDef?.price || 0);
                     
                     return (
                       <tr key={pastry.id}>
                         <td className="py-12 px-6">
                           <p className="text-2xl font-light text-luxury-ink font-serif mb-2">{pastry.name}</p>
                           <p className="text-xs text-luxury-muted font-light opacity-70 italic">
-                            {pastryDef?.description || 'Selection from our bespoke pastry collection'}
+                            {pastryDef?.description || 'Custom snack & pastry selection'}
                           </p>
                         </td>
                         <td className="py-12 px-6 text-right text-sm font-medium text-luxury-muted">

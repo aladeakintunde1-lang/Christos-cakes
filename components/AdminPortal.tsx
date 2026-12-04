@@ -2294,9 +2294,14 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                       <div className="space-y-3">
                         <p className="text-[9px] font-black text-pink-600 uppercase tracking-widest mb-2">Luxury Pastries</p>
                         {order.pastries?.map(p => (
-                          <div key={p.id} className="flex justify-between items-center py-2 border-b border-slate-100 last:border-0">
+                          <div key={p.id} className="flex justify-between items-center py-2 border-b border-slate-100 last:border-0 gap-2">
                             <span className="text-xs font-bold text-slate-700">{p.name}</span>
-                            <span className="text-xs font-black text-pink-600">x{p.quantity}</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs font-black text-pink-600">x{p.quantity}</span>
+                              {typeof p.totalPrice === 'number' && p.totalPrice > 0 && (
+                                <span className="text-xs font-bold text-slate-500">(£{p.totalPrice.toFixed(2)})</span>
+                              )}
+                            </div>
                           </div>
                         ))}
                         {order.category === 'Pastries' && (!order.pastries || order.pastries.length === 0) && (

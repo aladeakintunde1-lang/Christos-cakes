@@ -5,6 +5,16 @@ export type FulfillmentType = 'Collection' | 'Delivery';
 
 export type OrderCategory = 'Cake' | 'Pastries' | 'Both';
 
+export interface OrderPastryItem {
+  id: string;
+  name: string;
+  quantity: number;
+  orderMode?: 'pack' | 'custom';
+  unitPrice?: number;
+  totalPrice?: number;
+  isCustomPrice?: boolean;
+}
+
 export interface Order {
   id: string;
   orderNumber?: string;
@@ -13,7 +23,7 @@ export interface Order {
   phone: string;
   fulfillmentType: FulfillmentType;
   category: OrderCategory;
-  pastries?: { id: string, name: string, quantity: number }[];
+  pastries?: OrderPastryItem[];
   postcode?: string;
   address?: string;
   deliveryFee?: number;

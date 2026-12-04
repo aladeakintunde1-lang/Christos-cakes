@@ -66,60 +66,303 @@ const OrderForm: React.FC = () => {
     inspirationLink: '',
   });
 
-  const calculatePastryTotal = () => {
-    if (order.category !== 'Pastries' || !order.pastries) return 0;
-    return order.pastries.reduce((total, p) => {
-      const pastryDef = pastries.find((pd: any) => pd.id === p.id);
-      return total + ((pastryDef as any)?.price || 0) * p.quantity;
-    }, 0);
+  const [pastryModes, setPastryModes] = useState<Record<string, 'pack' | 'custom'>>({});
+  const [customSnackName, setCustomSnackName] = useState('');
+  const [customSnackQty, setCustomSnackQty] = useState<string>('');
+  const [customSnackPrice, setCustomSnackPrice] = useState<string>('');
+
+  const extractPackSize = (name: string): number | null => {
+    const match = name.match(/Pack of (\d+)/i);
+    return match ? parseInt(match[1], 10) : null;
   };
 
-  const handlePastryQuantity = (id: string, name: string, delta: number) => {
+  const getBaseSnackName = (name: string): string => {
+    return name
+      .replace(/\s*\(Pack of \d+\)/i, '')
+      .replace(/\s*-\s*Pack of \d+/i, '')
+      .trim();
+  };
+
+  const getDefaultUnitPrice = (pastryDef: any, mode: 'pack' | 'custom'): number => {
+    const basePrice = Number(pastryDef?.price || 0);
+    if (basePrice <= 0) return 0;
+    if (mode === 'pack') return basePrice;
+    const packSize = extractPackSize(pastryDef?.name || '');
+    if (packSize && packSize > 0) {
+      return Number((basePrice / packSize).toFixed(2));
+    }
+    return basePrice;
+  };
+
+  const getPastryItemTotal = (p: any): number => {
+    if (typeof p.totalPrice === 'number' && !Number.isNaN(p.totalPrice)) {
+      return p.totalPrice;
+    }
+    if (typeof p.unitPrice === 'number' && !Number.isNaN(p.unitPrice)) {
+      return Number((p.unitPrice * (p.quantity || 0)).toFixed(2));
+    }
+    const pastryDef = pastries.find((pd: any) => pd.id === p.id);
+    const mode = p.orderMode || pastryModes[p.id] || 'pack';
+    return Number((getDefaultUnitPrice(pastryDef, mode) * (p.quantity || 0)).toFixed(2));
+  };
+
+  const calculatePastryTotal = () => {
+    if ((order.category !== 'Pastries' && order.category !== 'Both') || !order.pastries) return 0;
+    return order.pastries.reduce((total, p) => total + getPastryItemTotal(p), 0);
+  };
+
+  const handlePastryModeChange = (pastryDef: any, newMode: 'pack' | 'custom') => {
+    setPastryModes(prev => ({ ...prev, [pastryDef.id]: newMode }));
+    const displayName =
+      newMode === 'custom'
+        ? `${getBaseSnackName(pastryDef.name)} (Custom Snack Qty)`
+        : pastryDef.name;
+    const defaultUnit = getDefaultUnitPrice(pastryDef, newMode);
+
     setOrder(prev => {
       const currentPastries = prev.pastries || [];
-      const existing = currentPastries.find(p => p.id === id);
-      
+      const existing = currentPastries.find(p => p.id === pastryDef.id);
+      if (!existing) return prev;
+
+      const updatedTotal = existing.isCustomPrice
+        ? existing.totalPrice
+        : Number((defaultUnit * (existing.quantity || 0)).toFixed(2));
+
+      return {
+        ...prev,
+        pastries: currentPastries.map(p =>
+          p.id === pastryDef.id
+            ? {
+                ...p,
+                name: displayName,
+                orderMode: newMode,
+                unitPrice: defaultUnit,
+                totalPrice: updatedTotal
+              }
+            : p
+        )
+      };
+    });
+  };
+
+  const handlePastryQuantity = (pastryDef: any, delta: number) => {
+    const mode = pastryModes[pastryDef.id] || (Number(pastryDef?.price || 0) === 0 ? 'custom' : 'pack');
+    const displayName =
+      mode === 'custom' && extractPackSize(pastryDef.name)
+        ? `${getBaseSnackName(pastryDef.name)} (Custom Snack Qty)`
+        : pastryDef.name;
+    const defaultUnit = getDefaultUnitPrice(pastryDef, mode);
+
+    setOrder(prev => {
+      const currentPastries = prev.pastries || [];
+      const existing = currentPastries.find(p => p.id === pastryDef.id);
+
       if (existing) {
-        const newQuantity = Math.max(0, existing.quantity + delta);
-        if (newQuantity === 0) {
-          return { ...prev, pastries: currentPastries.filter(p => p.id !== id) };
+        const newQuantity = Math.max(0, (existing.quantity || 0) + delta);
+        if (newQuantity === 0 && !existing.isCustomPrice) {
+          return { ...prev, pastries: currentPastries.filter(p => p.id !== pastryDef.id) };
         }
+        const unit = existing.unitPrice ?? defaultUnit;
+        const nextTotal = existing.isCustomPrice
+          ? existing.totalPrice
+          : Number((unit * newQuantity).toFixed(2));
         return {
           ...prev,
-          pastries: currentPastries.map(p => p.id === id ? { ...p, quantity: newQuantity } : p)
+          pastries: currentPastries.map(p =>
+            p.id === pastryDef.id
+              ? {
+                  ...p,
+                  name: displayName,
+                  orderMode: mode,
+                  quantity: newQuantity,
+                  unitPrice: unit,
+                  totalPrice: nextTotal
+                }
+              : p
+          )
         };
       } else if (delta > 0) {
         return {
           ...prev,
-          pastries: [...currentPastries, { id, name, quantity: delta }]
+          pastries: [
+            ...currentPastries,
+            {
+              id: pastryDef.id,
+              name: displayName,
+              quantity: delta,
+              orderMode: mode,
+              unitPrice: defaultUnit,
+              totalPrice: Number((defaultUnit * delta).toFixed(2)),
+              isCustomPrice: false
+            }
+          ]
         };
       }
       return prev;
     });
   };
 
-  const setPastryQuantity = (id: string, name: string, quantity: number) => {
+  const setPastryQuantity = (pastryDef: any, rawValue: string) => {
+    const parsed = parseInt(rawValue, 10);
+    const newQuantity = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+    const mode = pastryModes[pastryDef.id] || (Number(pastryDef?.price || 0) === 0 ? 'custom' : 'pack');
+    const displayName =
+      mode === 'custom' && extractPackSize(pastryDef.name)
+        ? `${getBaseSnackName(pastryDef.name)} (Custom Snack Qty)`
+        : pastryDef.name;
+    const defaultUnit = getDefaultUnitPrice(pastryDef, mode);
+
     setOrder(prev => {
       const currentPastries = prev.pastries || [];
-      const newQuantity = Math.max(0, quantity);
-      
-      if (newQuantity === 0) {
-        return { ...prev, pastries: currentPastries.filter(p => p.id !== id) };
+      const existing = currentPastries.find(p => p.id === pastryDef.id);
+
+      if (newQuantity === 0 && !existing?.isCustomPrice) {
+        return { ...prev, pastries: currentPastries.filter(p => p.id !== pastryDef.id) };
       }
-      
-      const existing = currentPastries.find(p => p.id === id);
+
       if (existing) {
+        const unit = existing.unitPrice ?? defaultUnit;
+        const nextTotal = existing.isCustomPrice
+          ? existing.totalPrice
+          : Number((unit * newQuantity).toFixed(2));
         return {
           ...prev,
-          pastries: currentPastries.map(p => p.id === id ? { ...p, quantity: newQuantity } : p)
+          pastries: currentPastries.map(p =>
+            p.id === pastryDef.id
+              ? {
+                  ...p,
+                  name: displayName,
+                  orderMode: mode,
+                  quantity: newQuantity,
+                  unitPrice: unit,
+                  totalPrice: nextTotal
+                }
+              : p
+          )
         };
       } else {
         return {
           ...prev,
-          pastries: [...currentPastries, { id, name, quantity: newQuantity }]
+          pastries: [
+            ...currentPastries,
+            {
+              id: pastryDef.id,
+              name: displayName,
+              quantity: newQuantity,
+              orderMode: mode,
+              unitPrice: defaultUnit,
+              totalPrice: Number((defaultUnit * newQuantity).toFixed(2)),
+              isCustomPrice: false
+            }
+          ]
         };
       }
     });
+  };
+
+  const setPastryPrice = (pastryDef: any, rawPrice: string) => {
+    const mode = pastryModes[pastryDef.id] || (Number(pastryDef?.price || 0) === 0 ? 'custom' : 'pack');
+    const displayName =
+      mode === 'custom' && extractPackSize(pastryDef.name)
+        ? `${getBaseSnackName(pastryDef.name)} (Custom Snack Qty)`
+        : pastryDef.name;
+    const defaultUnit = getDefaultUnitPrice(pastryDef, mode);
+
+    setOrder(prev => {
+      const currentPastries = prev.pastries || [];
+      const existing = currentPastries.find(p => p.id === pastryDef.id);
+
+      if (rawPrice.trim() === '') {
+        if (!existing) return prev;
+        if (existing.quantity === 0) {
+          return { ...prev, pastries: currentPastries.filter(p => p.id !== pastryDef.id) };
+        }
+        const autoTotal = Number((defaultUnit * existing.quantity).toFixed(2));
+        return {
+          ...prev,
+          pastries: currentPastries.map(p =>
+            p.id === pastryDef.id
+              ? {
+                  ...p,
+                  isCustomPrice: false,
+                  unitPrice: defaultUnit,
+                  totalPrice: autoTotal
+                }
+              : p
+          )
+        };
+      }
+
+      const parsedPrice = parseFloat(rawPrice);
+      const safePrice = Number.isNaN(parsedPrice) ? 0 : Math.max(0, parsedPrice);
+
+      if (existing) {
+        const qty = existing.quantity || 0;
+        return {
+          ...prev,
+          pastries: currentPastries.map(p =>
+            p.id === pastryDef.id
+              ? {
+                  ...p,
+                  name: displayName,
+                  orderMode: mode,
+                  totalPrice: safePrice,
+                  unitPrice: qty > 0 ? Number((safePrice / qty).toFixed(2)) : safePrice,
+                  isCustomPrice: true
+                }
+              : p
+          )
+        };
+      } else {
+        return {
+          ...prev,
+          pastries: [
+            ...currentPastries,
+            {
+              id: pastryDef.id,
+              name: displayName,
+              quantity: 0,
+              orderMode: mode,
+              unitPrice: safePrice,
+              totalPrice: safePrice,
+              isCustomPrice: true
+            }
+          ]
+        };
+      }
+    });
+  };
+
+  const handleAddCustomSnack = () => {
+    const trimmedName = customSnackName.trim();
+    const qty = Math.max(1, parseInt(customSnackQty, 10) || 1);
+    const price = Math.max(0, parseFloat(customSnackPrice) || 0);
+    if (!trimmedName) return;
+
+    const newItem = {
+      id: 'custom_' + Math.random().toString(36).substring(2, 8),
+      name: `${trimmedName} (Custom Snack)`,
+      quantity: qty,
+      orderMode: 'custom' as const,
+      unitPrice: Number((price / qty).toFixed(2)),
+      totalPrice: price,
+      isCustomPrice: true
+    };
+
+    setOrder(prev => ({
+      ...prev,
+      pastries: [...(prev.pastries || []), newItem]
+    }));
+    setCustomSnackName('');
+    setCustomSnackQty('');
+    setCustomSnackPrice('');
+  };
+
+  const handleRemovePastryItem = (id: string) => {
+    setOrder(prev => ({
+      ...prev,
+      pastries: (prev.pastries || []).filter(p => p.id !== id)
+    }));
   };
 
   const activeWebhookUrl = getMakeWebhookUrl() || N8N_WEBHOOK_URL_ENV || (() => {
@@ -179,9 +422,13 @@ const OrderForm: React.FC = () => {
 
   const handleFinish = async () => {
     setLoading(true);
-    const pastryTotal = calculatePastryTotal();
+    const cleanedPastries = (order.pastries || []).filter(
+      p => (p.quantity || 0) > 0 || (p.totalPrice || 0) > 0
+    );
+    const pastryTotal = cleanedPastries.reduce((sum, p) => sum + getPastryItemTotal(p), 0);
     const finalOrder = {
       ...order,
+      pastries: cleanedPastries,
       totalPrice: (order.category === 'Pastries' || order.category === 'Both') ? pastryTotal : (order.totalPrice || 0),
       deliveryFee: order.deliveryFee || 0,
     } as Order;
@@ -769,81 +1016,289 @@ const OrderForm: React.FC = () => {
       )}
 
       {step === 4 && (order.category === 'Pastries' || order.category === 'Both') && (
-        <div className="animate-fadeIn max-w-3xl mx-auto">
-          <div className="text-center mb-20">
+        <div className="animate-fadeIn max-w-4xl mx-auto">
+          <div className="text-center mb-14">
             <h2 className="text-5xl font-serif text-pink-950 mb-4 tracking-tight">Luxury <span className="italic text-pink-600 font-light">Treats</span></h2>
             <div className="w-12 h-[1px] bg-pink-100 mx-auto mb-6" />
-            <p className="text-sm text-slate-400 font-medium tracking-wide max-w-sm mx-auto">Select handmade artisanal pastries to accompany your celebration.</p>
+            <p className="text-sm text-slate-400 font-medium tracking-wide max-w-md mx-auto">
+              Choose by standard pack or switch to <span className="text-pink-700 font-semibold">Custom Snack Qty</span> to input the exact number of snacks and price.
+            </p>
           </div>
           
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {pastries.map((pastry: any) => {
                 const selected = order.pastries?.find(p => p.id === pastry.id);
                 const quantity = selected?.quantity || 0;
+                const packSize = extractPackSize(pastry.name);
+                const hasPackOption = Number(pastry.price || 0) > 0 && packSize !== null;
+                const currentMode: 'pack' | 'custom' =
+                  selected?.orderMode ||
+                  pastryModes[pastry.id] ||
+                  (hasPackOption ? 'pack' : 'custom');
+                const defaultUnit = getDefaultUnitPrice(pastry, currentMode);
+                const displayedPrice = selected?.isCustomPrice
+                  ? selected.totalPrice
+                  : quantity > 0 && defaultUnit > 0
+                  ? Number((defaultUnit * quantity).toFixed(2))
+                  : undefined;
+                const isActive = quantity > 0 || (selected?.totalPrice || 0) > 0;
                 
                 return (
                   <div 
                     key={pastry.id}
-                    className={`p-8 rounded-[2rem] border-2 transition-all flex items-center justify-between group ${quantity > 0 ? 'border-pink-500 bg-pink-50/20 shadow-xl shadow-pink-200/10' : 'border-slate-100 bg-white/40 hover:border-pink-200'}`}
+                    className={`p-7 rounded-[2rem] border-2 transition-all flex flex-col justify-between gap-5 group ${isActive ? 'border-pink-500 bg-pink-50/25 shadow-xl shadow-pink-200/15' : 'border-slate-100 bg-white/60 hover:border-pink-200'}`}
                   >
-                    <div className="flex-1">
-                      <h3 className="text-lg font-serif text-pink-950 mb-1">{pastry.name}</h3>
-                      <p className="text-[10px] text-slate-400 uppercase tracking-widest font-bold mb-2">{pastry.description}</p>
-                      {(pastry as any).price > 0 && (
-                        <div className="flex items-center gap-4 mt-2">
-                          <span className="text-xs font-bold text-pink-600">£{(pastry as any).price} per pack</span>
-                          {quantity > 0 && (
-                            <span className="text-xs font-bold text-slate-400">Subtotal: £{(((pastry as any).price || 0) * quantity).toFixed(2)}</span>
-                          )}
+                    {/* Header: Name + Mode Choice */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex-1 min-w-0">
+                        <h3 className="text-xl font-serif text-pink-950 leading-snug mb-1">{pastry.name}</h3>
+                        <p className="text-[10px] text-slate-400 uppercase tracking-widest font-bold leading-relaxed">{pastry.description}</p>
+                        {Number(pastry.price || 0) > 0 ? (
+                          <p className="text-xs font-bold text-pink-600 mt-1.5">
+                            {currentMode === 'pack'
+                              ? `£${Number(pastry.price).toFixed(2)} per pack${packSize ? ` (${packSize} pcs)` : ''}`
+                              : `£${defaultUnit.toFixed(2)} per snack (or enter custom price)`}
+                          </p>
+                        ) : (
+                          <p className="text-xs font-bold text-pink-600 mt-1.5">
+                            Enter snack quantity &amp; price
+                          </p>
+                        )}
+                      </div>
+
+                      {hasPackOption && (
+                        <div className="inline-flex bg-slate-100 p-1 rounded-xl shrink-0 border border-slate-200/70">
+                          <button
+                            type="button"
+                            onClick={() => handlePastryModeChange(pastry, 'pack')}
+                            className={`px-2.5 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                              currentMode === 'pack'
+                                ? 'bg-white text-pink-700 shadow-sm'
+                                : 'text-slate-400 hover:text-slate-700'
+                            }`}
+                          >
+                            By Pack
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePastryModeChange(pastry, 'custom')}
+                            className={`px-2.5 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                              currentMode === 'custom'
+                                ? 'bg-pink-600 text-white shadow-sm'
+                                : 'text-slate-400 hover:text-slate-700'
+                            }`}
+                          >
+                            Custom Qty
+                          </button>
                         </div>
                       )}
                     </div>
-                    
-                    <div className="flex items-center gap-4 bg-white rounded-2xl p-2 shadow-sm border border-slate-50">
-                      <button 
-                        onClick={() => handlePastryQuantity(pastry.id, pastry.name, -1)}
-                        className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-400 hover:bg-pink-50 hover:text-pink-500 transition-all"
-                      >
-                        <Minus className="h-5 w-5" strokeWidth={2} />
-                      </button>
-                      <input 
-                        type="number"
-                        min="0"
-                        value={quantity || ''}
-                        onChange={(e) => setPastryQuantity(pastry.id, pastry.name, parseInt(e.target.value) || 0)}
-                        className="w-12 text-center font-bold text-slate-800 tabular-nums bg-transparent border-none outline-none focus:ring-0"
-                        placeholder="0"
-                      />
-                      <button 
-                        onClick={() => handlePastryQuantity(pastry.id, pastry.name, 1)}
-                        className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-400 hover:bg-pink-50 hover:text-pink-500 transition-all"
-                      >
-                        <Plus className="h-5 w-5" strokeWidth={2} />
-                      </button>
+
+                    {/* Controls: Snack Quantity Input + Price Input Space */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-4 border-t border-pink-100/60">
+                      {/* Quantity / Number of Snacks */}
+                      <div>
+                        <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1.5">
+                          {currentMode === 'custom' || !hasPackOption ? 'No. of Snacks' : 'No. of Packs'}
+                        </label>
+                        <div className="flex items-center justify-between bg-white rounded-xl p-1 shadow-sm border border-slate-200 focus-within:border-pink-400 transition-colors">
+                          <button 
+                            type="button"
+                            onClick={() => handlePastryQuantity(pastry, -1)}
+                            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-pink-50 hover:text-pink-600 transition-all cursor-pointer shrink-0"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="h-4 w-4" strokeWidth={2.5} />
+                          </button>
+                          <input 
+                            type="number"
+                            min="0"
+                            value={quantity === 0 ? '' : quantity}
+                            onChange={(e) => setPastryQuantity(pastry, e.target.value)}
+                            className="w-full min-w-[3rem] text-center font-bold text-slate-800 tabular-nums bg-transparent border-none outline-none focus:ring-0 text-sm"
+                            placeholder="0"
+                          />
+                          <button 
+                            type="button"
+                            onClick={() => handlePastryQuantity(pastry, 1)}
+                            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-pink-50 hover:text-pink-600 transition-all cursor-pointer shrink-0"
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="h-4 w-4" strokeWidth={2.5} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Space for Price */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">
+                            Price (£)
+                          </label>
+                          {selected?.isCustomPrice && Number(pastry.price || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPastryPrice(pastry, '')}
+                              className="text-[9px] font-bold text-pink-600 hover:underline cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center bg-white rounded-xl px-3 h-[46px] shadow-sm border border-slate-200 focus-within:border-pink-400 transition-colors">
+                          <span className="text-sm font-bold text-pink-600 mr-1.5 select-none">£</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={displayedPrice !== undefined ? displayedPrice : ''}
+                            onChange={(e) => setPastryPrice(pastry, e.target.value)}
+                            className="w-full font-bold text-slate-800 tabular-nums bg-transparent border-none outline-none focus:ring-0 text-sm"
+                            placeholder="0.00"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
                 );
               })}
+
+              {/* Custom added snacks (not in preset list) */}
+              {(order.pastries || [])
+                .filter(p => p.id.startsWith('custom_'))
+                .map(customItem => (
+                  <div
+                    key={customItem.id}
+                    className="p-7 rounded-[2rem] border-2 border-pink-500 bg-pink-50/25 shadow-xl shadow-pink-200/15 flex flex-col justify-between gap-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-xl font-serif text-pink-950">{customItem.name}</h3>
+                        <p className="text-[10px] text-pink-600 uppercase tracking-widest font-bold mt-1">
+                          Custom Snack Selection
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePastryItem(customItem.id)}
+                        className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        title="Remove custom snack"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 pt-3 border-t border-pink-100/60">
+                      <div className="bg-white rounded-xl px-3 py-2.5 border border-slate-200">
+                        <span className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">No. of Snacks</span>
+                        <span className="text-sm font-bold text-slate-800">{customItem.quantity}</span>
+                      </div>
+                      <div className="bg-white rounded-xl px-3 py-2.5 border border-slate-200">
+                        <span className="block text-[9px] font-black text-slate-400 uppercase tracking-widest">Price (£)</span>
+                        <span className="text-sm font-bold text-pink-700">£{(customItem.totalPrice || 0).toFixed(2)}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
             </div>
 
+          {/* Add Custom Snack Box */}
+          <div className="mt-8 p-7 rounded-[2rem] border-2 border-dashed border-pink-200 bg-white/50">
+            <p className="text-[10px] font-black text-pink-700 uppercase tracking-[0.25em] mb-4">
+              + Add Another Snack (Custom Quantity &amp; Price)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <div className="sm:col-span-2">
+                <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1.5">
+                  Snack Name
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Chin Chin, Spring Rolls, Mini Cupcakes..."
+                  value={customSnackName}
+                  onChange={e => setCustomSnackName(e.target.value)}
+                  className="w-full h-[46px] px-4 rounded-xl bg-white border border-slate-200 focus:border-pink-400 outline-none text-sm font-medium text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1.5">
+                  No. of Snacks
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="e.g. 40"
+                  value={customSnackQty}
+                  onChange={e => setCustomSnackQty(e.target.value)}
+                  className="w-full h-[46px] px-4 rounded-xl bg-white border border-slate-200 focus:border-pink-400 outline-none text-sm font-bold text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1.5">
+                  Price (£)
+                </label>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center bg-white rounded-xl px-3 h-[46px] border border-slate-200 focus-within:border-pink-400 flex-1">
+                    <span className="text-sm font-bold text-pink-600 mr-1">£</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={customSnackPrice}
+                      onChange={e => setCustomSnackPrice(e.target.value)}
+                      className="w-full bg-transparent outline-none text-sm font-bold text-slate-800"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!customSnackName.trim()}
+                    onClick={handleAddCustomSnack}
+                    className="h-[46px] px-4 bg-pink-600 text-white rounded-xl font-black text-[10px] uppercase tracking-wider hover:bg-pink-700 disabled:opacity-40 transition-all cursor-pointer shrink-0"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {(calculatePastryTotal() > 0 || (order.pastries && order.pastries.some(p => p.quantity > 0))) && (
+            <motion.div 
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="mt-10 p-8 rounded-[2.5rem] bg-pink-50/50 border border-pink-100 flex items-center justify-between"
+            >
+              <div>
+                <p className="text-[10px] font-bold text-pink-400 uppercase tracking-[0.4em] mb-1">Snacks &amp; Pastries Total</p>
+                <p className="text-3xl font-serif text-pink-950 italic">£{(calculatePastryTotal() || 0).toFixed(2)}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">
+                  {(order.pastries || []).filter(p => p.quantity > 0 || (p.totalPrice || 0) > 0).length} item(s) selected
+                </p>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Excluding delivery</p>
+              </div>
+            </motion.div>
+          )}
+
           {order.category === 'Pastries' && (
-            <div className="mt-16 p-10 bg-pink-50/30 rounded-[3rem] border border-pink-100/50 text-center">
+            <div className="mt-12 p-10 bg-pink-50/30 rounded-[3rem] border border-pink-100/50 text-center">
               <p className="text-lg font-serif text-pink-950 mb-6 italic">Would you like to add a bespoke luxury cake to your order?</p>
-              <div className="flex gap-4 justify-center">
+              <div className="flex flex-wrap gap-4 justify-center">
                 <button 
                   onClick={() => {
                     setOrder(prev => ({ ...prev, category: 'Both' }));
                     setStep(2);
                   }}
-                  className="px-8 py-4 bg-pink-600 text-white rounded-full font-bold text-[10px] tracking-widest uppercase hover:bg-pink-700 transition-all"
+                  className="px-8 py-4 bg-white text-pink-700 border border-pink-200 rounded-full font-bold text-[10px] tracking-widest uppercase hover:bg-pink-50 transition-all cursor-pointer"
                 >
                   Yes, Design a Cake
                 </button>
                 <button 
                   onClick={() => setStep(5)}
-                  className="px-8 py-4 bg-white text-slate-400 rounded-full font-bold text-[10px] tracking-widest uppercase border border-slate-100 hover:bg-slate-50 transition-all"
+                  className="px-8 py-4 bg-pink-600 text-white rounded-full font-bold text-[10px] tracking-widest uppercase hover:bg-pink-700 transition-all shadow-lg cursor-pointer"
                 >
-                  No, Just Pastries
+                  Continue to Review &rarr;
                 </button>
               </div>
             </div>
@@ -853,28 +1308,12 @@ const OrderForm: React.FC = () => {
             <motion.button 
               whileHover={{ scale: 1.01, y: -2 }}
               whileTap={{ scale: 0.99 }}
-              disabled={!order.pastries || order.pastries.length === 0}
+              disabled={!order.pastries || order.pastries.filter(p => p.quantity > 0 || (p.totalPrice || 0) > 0).length === 0}
               onClick={() => setStep(5)}
-              className="w-full bg-pink-700 text-white py-7 rounded-full mt-16 font-bold text-sm tracking-[0.3em] shadow-2xl shadow-pink-200/40 uppercase border border-white/20 disabled:opacity-30 transition-all"
+              className="w-full bg-pink-700 text-white py-7 rounded-full mt-12 font-bold text-sm tracking-[0.3em] shadow-2xl shadow-pink-200/40 uppercase border border-white/20 disabled:opacity-30 transition-all cursor-pointer"
             >
               Continue to Review
             </motion.button>
-          )}
-
-          {order.category === 'Pastries' && calculatePastryTotal() > 0 && (
-            <motion.div 
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mt-12 p-8 rounded-[2.5rem] bg-pink-50/50 border border-pink-100 flex items-center justify-between"
-            >
-              <div>
-                <p className="text-[10px] font-bold text-pink-400 uppercase tracking-[0.4em] mb-1">Estimated Total</p>
-                <p className="text-3xl font-serif text-pink-950 italic">£{(calculatePastryTotal() || 0).toFixed(2)}</p>
-              </div>
-              <div className="text-right">
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">Excluding delivery</p>
-              </div>
-            </motion.div>
           )}
         </div>
       )}
@@ -961,14 +1400,24 @@ const OrderForm: React.FC = () => {
                   
                   {(order.category === 'Pastries' || order.category === 'Both') && (
                     <div className="space-y-4">
-                      <p className="text-[10px] font-black text-pink-600 uppercase tracking-widest mb-4">Luxury Pastries</p>
-                      {order.pastries?.map(pastry => (
-                        <div key={pastry.id} className="flex justify-between items-center py-4 border-b border-pink-50">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">{pastry.name}</span>
-                          <span className="text-sm font-bold text-pink-900">x{pastry.quantity}</span>
-                        </div>
-                      ))}
-                      {(!order.pastries || order.pastries.length === 0) && (
+                      <p className="text-[10px] font-black text-pink-600 uppercase tracking-widest mb-4">Luxury Pastries &amp; Snacks</p>
+                      {order.pastries?.filter(p => (p.quantity || 0) > 0 || (p.totalPrice || 0) > 0).map(pastry => {
+                        const linePrice = getPastryItemTotal(pastry);
+                        return (
+                          <div key={pastry.id} className="flex justify-between items-center py-4 border-b border-pink-50 gap-4">
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-[0.15em] block">{pastry.name}</span>
+                              <span className="text-xs font-semibold text-pink-700">
+                                {pastry.quantity} {pastry.orderMode === 'custom' ? 'snack(s)' : 'pack(s)'}
+                              </span>
+                            </div>
+                            <span className="text-sm font-bold text-pink-900">
+                              {linePrice > 0 ? `£${linePrice.toFixed(2)}` : `x${pastry.quantity}`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {(!order.pastries || order.pastries.filter(p => (p.quantity || 0) > 0 || (p.totalPrice || 0) > 0).length === 0) && (
                         <p className="text-sm text-slate-400 italic">No pastries selected</p>
                       )}
                     </div>

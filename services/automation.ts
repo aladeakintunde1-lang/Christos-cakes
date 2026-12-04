@@ -146,8 +146,8 @@ export const formatOrderForMakePayload = (order: Partial<Order>, event: string, 
   let pastriesSummary = '';
   if (order.pastries && order.pastries.length > 0) {
     pastriesSummary = order.pastries
-      .filter(p => p.quantity > 0)
-      .map(p => `${p.quantity}x ${p.name}`)
+      .filter(p => p.quantity > 0 || (p.totalPrice || 0) > 0)
+      .map(p => `${p.quantity}x ${p.name}${typeof p.totalPrice === 'number' && p.totalPrice > 0 ? ` (£${p.totalPrice.toFixed(2)})` : ''}`)
       .join(', ');
   }
 

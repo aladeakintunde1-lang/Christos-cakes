@@ -7,7 +7,8 @@ import {
   PICKUP_ADDRESS, 
   SHOP_POSTCODE, 
   INSTAGRAM_URL,
-  LOGO_URL 
+  LOGO_URL,
+  PASTRIES 
 } from '../constants';
 
 const ORDERS_KEY = 'sweettrack_orders';
@@ -534,6 +535,25 @@ export const createInvoiceFromOrder = (order: Order): Invoice => {
   const orderNum = order.orderNumber || (order.id ? `ORD-${order.id.slice(0, 6).toUpperCase()}` : `ORD-${Math.floor(100000 + Math.random() * 900000)}`);
   const items: InvoiceItem[] = [];
 
+  const storedPastries = getStoredPastries() || PASTRIES;
+  const resolvePastryLine = (p: any) => {
+    const def = storedPastries.find((pd: any) => pd.id === p.id);
+    const qty = p.quantity || 0;
+    const total =
+      typeof p.totalPrice === 'number'
+        ? p.totalPrice
+        : typeof p.unitPrice === 'number'
+        ? Number((p.unitPrice * qty).toFixed(2))
+        : Number((((def as any)?.price || 0) * qty).toFixed(2));
+    const unitPrice =
+      typeof p.unitPrice === 'number'
+        ? p.unitPrice
+        : qty > 0
+        ? Number((total / qty).toFixed(2))
+        : total;
+    return { qty, unitPrice, total };
+  };
+
   // Cake line item
   if (order.category === 'Cake' || order.category === 'Both') {
     const cakeDesc = [
@@ -544,7 +564,7 @@ export const createInvoiceFromOrder = (order: Order): Invoice => {
       order.messageOnCake ? `Calligraphy: "${order.messageOnCake}"` : ''
     ].filter(Boolean).join(' · ');
 
-    const pastryTotal = (order.pastries || []).reduce((sum, p) => sum + (p.quantity * 0), 0);
+    const pastryTotal = (order.pastries || []).reduce((sum, p) => sum + resolvePastryLine(p).total, 0);
     const cakePrice = (order.totalPrice || 0) - (order.deliveryFee || 0) - pastryTotal;
     const finalCakePrice = Math.max(0, cakePrice);
 
@@ -560,13 +580,14 @@ export const createInvoiceFromOrder = (order: Order): Invoice => {
   // Pastry items
   if (order.pastries && order.pastries.length > 0) {
     order.pastries.forEach((p, idx) => {
-      if (p.quantity > 0) {
+      const { qty, unitPrice, total } = resolvePastryLine(p);
+      if (qty > 0 || total > 0) {
         items.push({
           id: `item_pastry_${idx}_${Date.now()}`,
           description: `Handmade Luxury Pastries: ${p.name}`,
-          quantity: p.quantity,
-          unitPrice: 0,
-          total: 0
+          quantity: qty || 1,
+          unitPrice,
+          total
         });
       }
     });
