@@ -99,11 +99,11 @@ export const InvoicePrintView: React.FC = () => {
           {/* Header */}
           <div className="flex flex-col sm:flex-row print:flex-row justify-between items-start sm:items-center print:items-center gap-5 pb-6 print:pb-4 border-b border-slate-100">
             <div className="flex items-center gap-5 print:gap-4">
-              <div className="w-20 h-20 print:w-16 print:h-16 bg-white rounded-2xl border border-slate-100 flex items-center justify-center p-1.5 shadow-sm overflow-hidden shrink-0 print:shadow-none">
+              <div className="w-[74px] h-[84px] print:w-[64px] print:h-[72px] bg-white rounded-xl border border-slate-100 flex items-center justify-center overflow-hidden shrink-0 print:border-slate-200">
                 <img
                   src={CHRISTOS_CAKES_LOGO}
                   alt="Christos Cakes Logo"
-                  className="w-full h-full object-contain"
+                  className="w-full h-full object-cover scale-[1.12]"
                 />
               </div>
               <div>
@@ -121,20 +121,20 @@ export const InvoicePrintView: React.FC = () => {
             </div>
 
             <div className="text-left sm:text-right print:text-right">
-              <div className="inline-block">
-                <span
-                  className={`text-[10px] font-black uppercase px-3.5 py-1 rounded-full border tracking-widest ${
-                    isPaid
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : invoice.status === 'Issued'
-                      ? 'bg-blue-50 text-blue-800 border-blue-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-                  }`}
-                >
-                  {invoice.status.toUpperCase()}
-                </span>
-              </div>
-              <h2 className="text-2xl sm:text-3xl print:text-2xl font-mono font-bold text-slate-900 mt-2">
+              {invoice.status !== 'Draft' && (
+                <div className="inline-block mb-1.5">
+                  <span
+                    className={`text-[10px] font-black uppercase px-3.5 py-1 rounded-full border tracking-widest ${
+                      isPaid
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-blue-50 text-blue-800 border-blue-200'
+                    }`}
+                  >
+                    {invoice.status.toUpperCase()}
+                  </span>
+                </div>
+              )}
+              <h2 className="text-2xl sm:text-3xl print:text-2xl font-mono font-bold text-slate-900">
                 {invoice.invoiceNumber}
               </h2>
               <p className="text-xs print:text-[11px] text-slate-500 mt-0.5">
@@ -244,7 +244,11 @@ export const InvoicePrintView: React.FC = () => {
                 </div>
                 <div className="mt-2.5 pt-2.5 border-t border-pink-100 text-[11px] print:text-[10px] text-pink-950">
                   <span className="font-bold">Payment Reference: </span>
-                  <span className="font-mono font-bold">{invoice.invoiceNumber}</span> ({invoice.customerName})
+                  <span className="font-semibold">
+                    {ownerInfo.reference && ownerInfo.reference.toLowerCase() !== 'your name only please'
+                      ? ownerInfo.reference
+                      : 'Your name alone'}
+                  </span>
                 </div>
               </div>
 
