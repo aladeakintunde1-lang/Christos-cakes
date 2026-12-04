@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, useScroll } from 'motion/react';
-import { Instagram, Plus, Search, Loader2, Sparkles, ChevronRight, Clock, MapPin } from 'lucide-react';
+import { Instagram, Plus, Search, Loader2, Sparkles, ChevronRight, Clock, MapPin, Settings as SettingsIcon } from 'lucide-react';
 import { getGalleryImages, getOrders, syncWithSupabase, getOwnerSettings } from '../utils/storage';
 import { supabase } from '../utils/supabase';
 import { GalleryImage, Order } from '../types';
@@ -160,6 +160,20 @@ const CustomerPortal: React.FC = () => {
         
         <div className="glass-card rounded-[3.5rem] overflow-hidden border-white/60 shadow-[0_40px_100px_rgba(219,39,119,0.08)]">
           <div className="p-8 md:p-16">
+            {/* Quick Access to Settings & Studio */}
+            <div className="flex justify-center mb-8">
+              <button
+                onClick={() => navigate('/admin?tab=settings')}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-purple-50/90 hover:bg-purple-100 border border-purple-200 text-purple-900 text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer group"
+              >
+                <SettingsIcon className="h-3.5 w-3.5 text-purple-600 group-hover:rotate-45 transition-transform" />
+                <span>Make.com Automation Suite & Settings</span>
+                <span className="text-[10px] bg-purple-600 text-white font-mono px-2 py-0.5 rounded-full font-bold">
+                  Open Settings &rarr;
+                </span>
+              </button>
+            </div>
+
             <header className="text-center mb-24 relative">
               <motion.div
                 initial={{ opacity: 0, y: 40 }}

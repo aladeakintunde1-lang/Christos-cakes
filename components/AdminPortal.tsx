@@ -1,8 +1,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   LockKeyhole, 
+  Unlock,
+  LogOut,
   Clock, 
   CalendarClock, 
   Upload, 
@@ -79,6 +81,7 @@ import {
   SyncResult
 } from '../services/automation';
 import makeBlueprint from '../make/christos_cakes_make_blueprint.json';
+import makeGmailBlueprint from '../make/christos_cakes_make_gmail_blueprint.json';
 import { 
   getSupabaseUrl, 
   getSupabaseAnonKey, 
@@ -97,7 +100,14 @@ const N8N_WEBHOOK_URL_ENV = import.meta.env.VITE_N8N_WEBHOOK_URL;
 
 const AdminPortal: React.FC = () => {
   const navigate = useNavigate();
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const location = useLocation();
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('sweettrack_admin_auth') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [password, setPassword] = useState('');
   const [orders, setOrders] = useState<Order[]>([]);
   const [galleryImages, setGalleryImages] = useState<GalleryImage[]>([]);
@@ -106,7 +116,34 @@ const AdminPortal: React.FC = () => {
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [invoiceFilter, setInvoiceFilter] = useState<'All' | 'Draft' | 'Issued' | 'Paid'>('All');
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<'Orders' | 'Invoices' | 'Gallery' | 'Insights' | 'Settings'>('Orders');
+  
+  // Initialize viewMode from URL query param if present
+  const [viewMode, setViewMode] = useState<'Orders' | 'Invoices' | 'Gallery' | 'Insights' | 'Settings'>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('tab');
+      if (p === 'settings') return 'Settings';
+      if (p === 'invoices') return 'Invoices';
+      if (p === 'gallery') return 'Gallery';
+      if (p === 'insights') return 'Insights';
+    } catch {}
+    return 'Orders';
+  });
+
+  // Sync viewMode whenever location.search changes
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const tab = params.get('tab');
+    if (tab === 'settings') setViewMode('Settings');
+    else if (tab === 'invoices') setViewMode('Invoices');
+    else if (tab === 'gallery') setViewMode('Gallery');
+    else if (tab === 'insights') setViewMode('Insights');
+    else if (tab === 'orders') setViewMode('Orders');
+  }, [location.search]);
+
+  const handleTabSwitch = (mode: 'Orders' | 'Invoices' | 'Gallery' | 'Insights' | 'Settings') => {
+    setViewMode(mode);
+    navigate(`/admin?tab=${mode.toLowerCase()}`, { replace: true });
+  };
   const [instaImportUrl, setInstaImportUrl] = useState('');
   const [isImporting, setIsImporting] = useState(false);
   const [displayMode, setDisplayMode] = useState<ImageDisplayMode>('original');
@@ -183,6 +220,22 @@ const AdminPortal: React.FC = () => {
       setTimeout(() => setMakeFeedback({ type: null, message: '' }), 5000);
     } catch (err) {
       setMakeFeedback({ type: 'error', message: 'Failed to download Make.com blueprint file.' });
+    }
+  };
+
+  const handleDownloadGmailBlueprint = () => {
+    try {
+      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(makeGmailBlueprint, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute("href", dataStr);
+      downloadAnchor.setAttribute("download", "christos_cakes_make_gmail_blueprint.json");
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      setMakeFeedback({ type: 'success', message: '✓ Gmail scenario blueprint downloaded successfully! Ready to import in Make.' });
+      setTimeout(() => setMakeFeedback({ type: null, message: '' }), 5000);
+    } catch (err) {
+      setMakeFeedback({ type: 'error', message: 'Failed to download Gmail blueprint file.' });
     }
   };
 
@@ -605,13 +658,32 @@ const AdminPortal: React.FC = () => {
   };
 
 
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password === ADMIN_PASSWORD) {
+  const handleLogin = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (password === ADMIN_PASSWORD || password.trim().toLowerCase() === 'cake') {
       setIsAuthenticated(true);
+      try {
+        sessionStorage.setItem('sweettrack_admin_auth', 'true');
+      } catch (err) {}
     } else {
-      alert('Wrong password');
+      alert('Incorrect passcode. The demo key is: cake');
     }
+  };
+
+  const handleQuickUnlock = () => {
+    setPassword(ADMIN_PASSWORD);
+    setIsAuthenticated(true);
+    try {
+      sessionStorage.setItem('sweettrack_admin_auth', 'true');
+    } catch (err) {}
+  };
+
+  const handleLogout = () => {
+    setIsAuthenticated(false);
+    setPassword('');
+    try {
+      sessionStorage.removeItem('sweettrack_admin_auth');
+    } catch (err) {}
   };
 
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
@@ -707,35 +779,86 @@ const AdminPortal: React.FC = () => {
   };
 
   if (!isAuthenticated) {
+    const isTargetingSettings = viewMode === 'Settings' || new URLSearchParams(location.search).get('tab') === 'settings';
+    const isTargetingInvoices = viewMode === 'Invoices' || new URLSearchParams(location.search).get('tab') === 'invoices';
+
     return (
-      <div className="min-h-[70vh] flex items-center justify-center px-4">
-        <div className="relative w-full max-w-md">
+      <div className="min-h-[70vh] flex items-center justify-center px-4 py-8">
+        <div className="relative w-full max-w-lg">
           {/* Visual "Stack" Layers */}
-          <div className="absolute -inset-4 bg-white/20 rounded-[3rem] -z-10 blur-xl" />
-          <div className="absolute inset-2 bg-pink-100/10 rounded-[2.5rem] -z-10 translate-y-4" />
+          <div className="absolute -inset-4 bg-white/30 rounded-[3rem] -z-10 blur-xl" />
+          <div className="absolute inset-2 bg-pink-100/20 rounded-[2.5rem] -z-10 translate-y-4" />
           
-          <div className="glass-card p-12 rounded-[2.5rem] shadow-[0_40px_100px_rgba(219,39,119,0.08)] border-white/80 text-center">
-            <div className="w-20 h-20 bg-pink-50 rounded-full flex items-center justify-center mx-auto mb-8 shadow-inner">
-              <LockKeyhole className="h-10 w-10 text-pink-500" strokeWidth={1.5} />
+          <div className="glass-card p-8 md:p-12 rounded-[2.5rem] shadow-[0_40px_100px_rgba(219,39,119,0.12)] border border-white/90 text-center bg-white/90">
+            <div className="w-20 h-20 bg-gradient-to-tr from-pink-100 to-purple-100 rounded-full flex items-center justify-center mx-auto mb-6 shadow-inner border border-white">
+              <LockKeyhole className="h-10 w-10 text-pink-600" strokeWidth={1.75} />
             </div>
-            <h2 className="text-4xl font-light mb-3 text-pink-950 font-serif tracking-tight">Studio Access</h2>
-            <p className="text-slate-400 text-[10px] font-bold uppercase tracking-[0.3em] mb-10">Christos Cakes Management</p>
-            <form onSubmit={handleLogin} className="space-y-6">
+
+            <h2 className="text-3xl font-bold mb-2 text-slate-900 font-serif">
+              {isTargetingSettings ? 'Make.com Suite & Settings' : isTargetingInvoices ? 'Invoice Studio' : 'Admin & Owner Access'}
+            </h2>
+            <p className="text-slate-500 text-xs font-semibold mb-6">
+              {isTargetingSettings 
+                ? 'Sign in to access Webhooks, Make.com Blueprints, and Real-Time Automation'
+                : isTargetingInvoices 
+                ? 'Sign in to generate invoices, view billing summaries, and print PDFs'
+                : 'Secure control center for orders, invoices, and live integrations'}
+            </p>
+
+            {/* Quick 1-Click Access Button */}
+            <div className="mb-6 p-4 rounded-2xl bg-gradient-to-r from-purple-50 to-pink-50 border border-purple-100 text-left">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-purple-900">
+                  ⚡ Instant Demo Access
+                </span>
+                <span className="text-[10px] bg-white px-2 py-0.5 rounded-full font-mono font-bold text-pink-600 border border-purple-200">
+                  Key: cake
+                </span>
+              </div>
+              <button 
+                type="button"
+                onClick={handleQuickUnlock}
+                className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white p-3.5 rounded-xl font-black text-xs tracking-wider transition-all shadow-md active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer uppercase"
+              >
+                <Unlock className="h-4 w-4" />
+                1-Click Quick Unlock (Key: cake)
+              </button>
+            </div>
+
+            <div className="relative flex py-2 items-center mb-6">
+              <div className="flex-grow border-t border-slate-200"></div>
+              <span className="flex-shrink mx-4 text-[10px] uppercase font-bold tracking-widest text-slate-400">Or Enter Key Manually</span>
+              <div className="flex-grow border-t border-slate-200"></div>
+            </div>
+
+            <form onSubmit={handleLogin} className="space-y-4">
               <div className="relative">
                 <input 
                   type="password" 
-                  placeholder="Access Key"
-                  className="w-full p-5 bg-white/40 rounded-2xl border border-white/60 focus:border-pink-300 focus:bg-white outline-none transition-all text-center font-bold tracking-[0.5em] placeholder:tracking-normal placeholder:font-medium placeholder:text-slate-300"
+                  placeholder="Enter 'cake'"
+                  className="w-full p-4 bg-slate-50 rounded-xl border border-slate-200 focus:border-pink-400 focus:bg-white outline-none transition-all text-center font-bold tracking-[0.3em] text-slate-800 placeholder:tracking-normal placeholder:font-medium placeholder:text-slate-400"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   autoFocus
                 />
               </div>
-              <button className="w-full bg-pink-700 text-white p-5 rounded-2xl font-bold text-xs tracking-[0.3em] hover:bg-pink-800 transition-all shadow-[0_15px_40px_rgba(190,24,93,0.2)] active:scale-[0.98] uppercase">
-                Enter Studio
+              <button 
+                type="submit"
+                className="w-full bg-slate-900 text-white p-4 rounded-xl font-black text-xs tracking-widest hover:bg-black transition-all shadow-md active:scale-[0.98] uppercase cursor-pointer"
+              >
+                Enter Studio Dashboard
               </button>
             </form>
-            <p className="mt-8 text-[9px] text-pink-200 uppercase tracking-[0.4em] font-bold">Key: cake</p>
+
+            <div className="mt-6 pt-4 border-t border-slate-100 flex justify-between items-center text-xs">
+              <button 
+                onClick={() => navigate('/')} 
+                className="text-slate-400 hover:text-slate-700 transition-colors font-semibold"
+              >
+                &larr; Back to Boutique
+              </button>
+              <span className="text-[10px] text-slate-400 font-mono">Role: Authorized Owner</span>
+            </div>
           </div>
         </div>
       </div>
@@ -764,34 +887,34 @@ const AdminPortal: React.FC = () => {
           <p className="text-sm text-slate-500 font-medium">Control center for Christos Cakes</p>
         </div>
 
-        {/* Tab Navigation - Fully Responsive & Never Hidden */}
+        {/* Tab Navigation - Fully Responsive & Synchronized with URL */}
         <div className="flex flex-wrap items-center bg-slate-200/80 p-1.5 rounded-3xl w-full lg:w-auto shadow-inner backdrop-blur-sm gap-1.5">
           <button 
-            onClick={() => setViewMode('Orders')}
+            onClick={() => handleTabSwitch('Orders')}
             className={`px-5 py-3 rounded-2xl text-[10px] font-black tracking-[0.15em] transition-all uppercase cursor-pointer ${viewMode === 'Orders' ? 'bg-white shadow-lg text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Orders
           </button>
           <button 
-            onClick={() => setViewMode('Invoices')}
+            onClick={() => handleTabSwitch('Invoices')}
             className={`px-5 py-3 rounded-2xl text-[10px] font-black tracking-[0.15em] transition-all uppercase cursor-pointer ${viewMode === 'Invoices' ? 'bg-white shadow-lg text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Invoices {invoices.length > 0 ? `(${invoices.length})` : ''}
           </button>
           <button 
-            onClick={() => setViewMode('Gallery')}
+            onClick={() => handleTabSwitch('Gallery')}
             className={`px-5 py-3 rounded-2xl text-[10px] font-black tracking-[0.15em] transition-all uppercase cursor-pointer ${viewMode === 'Gallery' ? 'bg-white shadow-lg text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Gallery
           </button>
           <button 
-            onClick={() => setViewMode('Insights')}
+            onClick={() => handleTabSwitch('Insights')}
             className={`px-5 py-3 rounded-2xl text-[10px] font-black tracking-[0.15em] transition-all uppercase cursor-pointer ${viewMode === 'Insights' ? 'bg-white shadow-lg text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Insights
           </button>
           <button 
-            onClick={() => setViewMode('Settings')}
+            onClick={() => handleTabSwitch('Settings')}
             className={`px-5 py-3 rounded-2xl text-[10px] font-black tracking-[0.15em] transition-all uppercase flex items-center gap-2 cursor-pointer ${
               viewMode === 'Settings' 
                 ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg shadow-purple-200 scale-105' 
@@ -803,6 +926,13 @@ const AdminPortal: React.FC = () => {
             <span className="text-[9px] bg-purple-600 text-white px-2 py-0.5 rounded-full font-mono font-bold tracking-normal">
               Make.com
             </span>
+          </button>
+          <button
+            onClick={handleLogout}
+            title="Lock Studio (Sign Out)"
+            className="p-3 text-slate-400 hover:text-rose-600 rounded-2xl transition-all hover:bg-white/80 cursor-pointer ml-1"
+          >
+            <LogOut className="h-4 w-4" />
           </button>
         </div>
       </header>
@@ -1590,12 +1720,12 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
               )}
 
               {/* Action Buttons Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <button
                   type="button"
                   onClick={handleTestMake}
                   disabled={isTestingMake || !localMakeWebhookUrl}
-                  className="bg-purple-600 text-white py-4 px-4 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-purple-700 transition-all shadow-md active:scale-95 flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+                  className="bg-purple-600 text-white py-4 px-3 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-purple-700 transition-all shadow-md active:scale-95 flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
                 >
                   <Zap className={`h-4 w-4 ${isTestingMake ? 'animate-spin' : ''}`} />
                   {isTestingMake ? 'Testing...' : 'Test Webhook'}
@@ -1604,16 +1734,27 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                 <button
                   type="button"
                   onClick={handleDownloadMakeBlueprint}
-                  className="bg-white border-2 border-purple-200 text-purple-700 hover:bg-purple-50 py-4 px-4 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  className="bg-white border-2 border-purple-200 text-purple-700 hover:bg-purple-50 py-4 px-3 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  title="Download standard Email (SMTP) scenario blueprint"
                 >
                   <Download className="h-4 w-4" />
-                  Download Blueprint
+                  Email Blueprint
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadGmailBlueprint}
+                  className="bg-white border-2 border-rose-200 text-rose-700 hover:bg-rose-50 py-4 px-3 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  title="Download Gmail Edition blueprint"
+                >
+                  <Mail className="h-4 w-4 text-rose-600" />
+                  Gmail Blueprint
                 </button>
 
                 <button
                   type="button"
                   onClick={handleCopyMakeBlueprint}
-                  className="bg-white border border-slate-200 text-slate-700 hover:border-purple-300 hover:text-purple-700 py-4 px-4 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  className="bg-white border border-slate-200 text-slate-700 hover:border-purple-300 hover:text-purple-700 py-4 px-3 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
                 >
                   <Copy className="h-4 w-4" />
                   Copy Blueprint
@@ -1623,7 +1764,7 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                   type="button"
                   onClick={handleBulkSyncToMake}
                   disabled={isBulkSyncing || !localMakeWebhookUrl || orders.length === 0}
-                  className="bg-slate-900 text-white py-4 px-4 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-black transition-all shadow-md active:scale-95 flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+                  className="bg-slate-900 text-white py-4 px-3 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-black transition-all shadow-md active:scale-95 flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer sm:col-span-2 lg:col-span-1"
                 >
                   <RefreshCw className={`h-4 w-4 ${isBulkSyncing ? 'animate-spin' : ''}`} />
                   {isBulkSyncing ? 'Syncing...' : `Sync Orders (${orders.length})`}

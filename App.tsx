@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, useNavigate, useLocation } from 'react-router-dom';
-import { ShoppingBag, Lock } from 'lucide-react';
+import { ShoppingBag, Lock, ClipboardList, Receipt, Settings as SettingsIcon } from 'lucide-react';
 import CustomerPortal from './components/CustomerPortal';
 import AdminPortal from './components/AdminPortal';
 import OrderForm from './components/OrderForm';
@@ -32,27 +32,63 @@ const Navigation = ({ role, setRole }: { role: UserRole; setRole: (r: UserRole) 
 
   const isStoreActive = location.pathname === '/' || location.pathname === '/order';
   const isAdminActive = location.pathname.startsWith('/admin');
+  const activeTab = new URLSearchParams(location.search).get('tab') || 'orders';
+
+  const isOrdersActive = isAdminActive && activeTab === 'orders';
+  const isInvoicesActive = isAdminActive && activeTab === 'invoices';
+  const isSettingsActive = isAdminActive && activeTab === 'settings';
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 bg-white/60 backdrop-blur-xl border-t border-white/20 px-8 pt-4 pb-safe flex justify-around items-center z-50 transition-all duration-300 shadow-[0_-10px_40px_rgba(219,39,119,0.05)] md:top-0 md:bottom-auto md:border-t-0 md:border-b md:pb-4">
+    <nav className="fixed bottom-0 left-0 right-0 bg-white/80 backdrop-blur-xl border-t border-slate-200/60 px-4 md:px-8 py-2 md:py-3 flex justify-around md:justify-center md:gap-8 items-center z-50 transition-all duration-300 shadow-[0_-10px_40px_rgba(219,39,119,0.08)] md:top-0 md:bottom-auto md:border-t-0 md:border-b">
+      {/* Boutique / Storefront */}
       <button 
         onClick={() => { setRole(UserRole.CUSTOMER); navigate('/'); }}
-        className={`flex flex-col items-center gap-1.5 transition-all duration-300 group ${isStoreActive ? 'text-pink-600 scale-110' : 'text-slate-400 hover:text-pink-400'}`}
+        className={`flex flex-col items-center gap-1 transition-all duration-300 group cursor-pointer px-3 py-1 rounded-2xl ${isStoreActive ? 'text-pink-600 font-black' : 'text-slate-500 hover:text-pink-500'}`}
       >
-        <div className={`p-2 rounded-2xl transition-all duration-500 ${isStoreActive ? 'bg-pink-100/50 shadow-inner' : 'bg-transparent group-hover:bg-pink-50/30'}`}>
-          <ShoppingBag className="h-5 w-5" strokeWidth={1.5} />
+        <div className={`p-2 rounded-xl transition-all duration-300 ${isStoreActive ? 'bg-pink-100 shadow-sm text-pink-600 scale-105' : 'bg-transparent group-hover:bg-pink-50'}`}>
+          <ShoppingBag className="h-5 w-5" strokeWidth={2} />
         </div>
-        <span className="text-[9px] uppercase font-bold tracking-[0.2em]">Boutique</span>
+        <span className="text-[10px] uppercase font-bold tracking-wider">Boutique</span>
       </button>
 
+      {/* Orders Management */}
       <button 
-        onClick={() => { setRole(UserRole.ADMIN); navigate('/admin'); }}
-        className={`flex flex-col items-center gap-1.5 transition-all duration-300 group ${isAdminActive ? 'text-pink-600 scale-110' : 'text-slate-400 hover:text-pink-400'}`}
+        onClick={() => { setRole(UserRole.ADMIN); navigate('/admin?tab=orders'); }}
+        className={`flex flex-col items-center gap-1 transition-all duration-300 group cursor-pointer px-3 py-1 rounded-2xl ${isOrdersActive ? 'text-pink-600 font-black' : 'text-slate-500 hover:text-pink-500'}`}
       >
-        <div className={`p-2 rounded-2xl transition-all duration-500 ${isAdminActive ? 'bg-pink-100/50 shadow-inner' : 'bg-transparent group-hover:bg-pink-50/30'}`}>
-          <Lock className="h-5 w-5" strokeWidth={1.5} />
+        <div className={`p-2 rounded-xl transition-all duration-300 ${isOrdersActive ? 'bg-pink-100 shadow-sm text-pink-600 scale-105' : 'bg-transparent group-hover:bg-pink-50'}`}>
+          <ClipboardList className="h-5 w-5" strokeWidth={2} />
         </div>
-        <span className="text-[9px] uppercase font-bold tracking-[0.2em]">Studio</span>
+        <span className="text-[10px] uppercase font-bold tracking-wider">Orders</span>
+      </button>
+
+      {/* Invoices */}
+      <button 
+        onClick={() => { setRole(UserRole.ADMIN); navigate('/admin?tab=invoices'); }}
+        className={`flex flex-col items-center gap-1 transition-all duration-300 group cursor-pointer px-3 py-1 rounded-2xl ${isInvoicesActive ? 'text-pink-600 font-black' : 'text-slate-500 hover:text-pink-500'}`}
+      >
+        <div className={`p-2 rounded-xl transition-all duration-300 ${isInvoicesActive ? 'bg-pink-100 shadow-sm text-pink-600 scale-105' : 'bg-transparent group-hover:bg-pink-50'}`}>
+          <Receipt className="h-5 w-5" strokeWidth={2} />
+        </div>
+        <span className="text-[10px] uppercase font-bold tracking-wider">Invoices</span>
+      </button>
+
+      {/* Settings / Make.com Automation Suite */}
+      <button 
+        onClick={() => { setRole(UserRole.ADMIN); navigate('/admin?tab=settings'); }}
+        className={`flex flex-col items-center gap-1 transition-all duration-300 group cursor-pointer px-3 py-1 rounded-2xl relative ${isSettingsActive ? 'text-purple-700 font-black' : 'text-slate-500 hover:text-purple-600'}`}
+      >
+        <div className={`p-2 rounded-xl transition-all duration-300 relative ${isSettingsActive ? 'bg-purple-100 shadow-sm text-purple-700 scale-105' : 'bg-transparent group-hover:bg-purple-50'}`}>
+          <SettingsIcon className="h-5 w-5" strokeWidth={2} />
+          <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-purple-600"></span>
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] uppercase font-bold tracking-wider">Settings</span>
+          <span className="hidden sm:inline-block text-[8px] bg-purple-100 text-purple-800 font-black px-1.5 py-0.5 rounded-full">Make.com</span>
+        </div>
       </button>
     </nav>
   );
