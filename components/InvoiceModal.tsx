@@ -300,7 +300,16 @@ export const InvoiceModal: React.FC<Props> = ({
             {onViewPrint && (
               <button
                 type="button"
-                onClick={() => onViewPrint(invoice)}
+                onClick={async () => {
+                  const res = await saveInvoice({
+                    ...invoice,
+                    updatedAt: new Date().toISOString()
+                  });
+                  const savedInv = res.success ? res.invoice : invoice;
+                  setInvoice(savedInv);
+                  onInvoiceSaved(savedInv);
+                  onViewPrint(savedInv);
+                }}
                 className="bg-slate-100 hover:bg-slate-200 text-slate-700 p-3 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer"
                 title="Print or Save PDF"
               >

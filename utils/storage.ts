@@ -17,6 +17,55 @@ const SETTINGS_KEY = 'sweettrack_settings';
 const PASTRIES_KEY = 'sweettrack_pastries';
 export const OWNER_SETTINGS_KEY = 'sweettrack_owner_settings';
 
+let memoryOrdersCache: Order[] | null = null;
+let memoryInvoicesCache: Invoice[] | null = null;
+const localPriceOverrides: Record<string, { totalPrice: number; deliveryFee: number }> = {};
+
+const normalizeOrderRecord = (raw: any): Order => {
+  if (!raw || typeof raw !== 'object') return raw;
+  const totalRaw = raw.totalPrice ?? raw.totalprice;
+  const feeRaw = raw.deliveryFee ?? raw.deliveryfee;
+  return {
+    ...raw,
+    orderNumber: raw.orderNumber ?? raw.ordernumber,
+    customerName: raw.customerName ?? raw.customername ?? '',
+    fulfillmentType: raw.fulfillmentType ?? raw.fulfillmenttype ?? 'Collection',
+    category: raw.category ?? 'Cake',
+    deliveryFee: feeRaw !== undefined && feeRaw !== null ? Number(feeRaw) || 0 : 0,
+    deliveryDate: raw.deliveryDate ?? raw.deliverydate ?? '',
+    deliveryTimeSlot: raw.deliveryTimeSlot ?? raw.deliverytimeslot ?? '',
+    messageOnCake: raw.messageOnCake ?? raw.messageoncake,
+    numberOfTiers: raw.numberOfTiers ?? raw.numberoftiers,
+    tierArrangement: raw.tierArrangement ?? raw.tierarrangement,
+    inspirationImage: raw.inspirationImage ?? raw.inspirationimage,
+    inspirationLink: raw.inspirationLink ?? raw.inspirationlink,
+    totalPrice: totalRaw !== undefined && totalRaw !== null ? Number(totalRaw) || 0 : undefined,
+    createdAt: raw.createdAt ?? raw.createdat ?? new Date().toISOString(),
+    feedbackRating: raw.feedbackRating ?? raw.feedbackrating,
+    feedbackComment: raw.feedbackComment ?? raw.feedbackcomment,
+    feedbackCreatedAt: raw.feedbackCreatedAt ?? raw.feedbackcreatedat
+  };
+};
+
+const persistOrders = (orders: Order[]) => {
+  memoryOrdersCache = orders;
+  try {
+    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+  } catch (error) {
+    console.warn('localStorage quota reached saving full orders; stripping heavy images from local cache copy:', error);
+    try {
+      const compact = orders.map(o =>
+        o.inspirationImage && o.inspirationImage.length > 50000
+          ? { ...o, inspirationImage: undefined }
+          : o
+      );
+      localStorage.setItem(ORDERS_KEY, JSON.stringify(compact));
+    } catch (innerErr) {
+      console.warn('Orders kept in memory fallback only:', innerErr);
+    }
+  }
+};
+
 export const DEFAULT_OWNER_PROFILE: OwnerProfile = {
   adminEmail: 'aladeakintunde1@gmail.com',
   adminWhatsAppNumber: '+447393150048',
@@ -46,15 +95,17 @@ export const syncWithSupabase = async () => {
   }
 
   // Sync Orders
+  let syncedOrders: Order[] | null = null;
   try {
     const { data: remoteOrders, error } = await supabase.from('orders').select('*');
     if (error) throw error;
     if (remoteOrders) {
       const localOrders = getOrders();
-      
+      const normalizedRemote = remoteOrders.map(normalizeOrderRecord);
+
       // Find orders that are local only (exist locally but not in remote Supabase yet)
       const localOnlyOrders = localOrders.filter(
-        local => !remoteOrders.some(remote => remote.id === local.id)
+        local => !normalizedRemote.some(remote => remote.id === local.id)
       );
 
       // Attempt to background-sync local-only orders back to Supabase
@@ -77,20 +128,35 @@ export const syncWithSupabase = async () => {
         }
       }
 
-      // Merge remote orders with local-only orders so we do not lose any local submissions
-      const mergedOrders = [...remoteOrders];
+      // Merge remote orders with local price overrides & local-only submissions so prices are never wiped
+      const mergedOrders = normalizedRemote.map(remote => {
+        const localMatch = localOrders.find(l => l.id === remote.id);
+        const override = localPriceOverrides[remote.id];
+        if (override) {
+          return {
+            ...remote,
+            totalPrice: override.totalPrice,
+            deliveryFee: override.deliveryFee
+          };
+        }
+        if (localMatch && Number(remote.totalPrice || 0) === 0 && Number(localMatch.totalPrice || 0) > 0) {
+          return {
+            ...remote,
+            totalPrice: localMatch.totalPrice,
+            deliveryFee: localMatch.deliveryFee ?? remote.deliveryFee
+          };
+        }
+        return remote;
+      });
+
       localOnlyOrders.forEach(local => {
         if (!mergedOrders.some(m => m.id === local.id)) {
           mergedOrders.push(local);
         }
       });
 
-      try {
-        localStorage.setItem(ORDERS_KEY, JSON.stringify(mergedOrders));
-      } catch (lsError) {
-        console.warn('LocalStorage full, orders synced in memory only', lsError);
-      }
-      return mergedOrders;
+      persistOrders(mergedOrders);
+      syncedOrders = mergedOrders;
     }
   } catch (error) {
     console.error('Failed to sync orders:', error);
@@ -137,15 +203,21 @@ export const syncWithSupabase = async () => {
     console.error('Failed to sync settings:', error);
   }
 
-  return getOrders();
+  return syncedOrders || getOrders();
 };
 
 export const getOrders = (): Order[] => {
+  if (memoryOrdersCache) {
+    return memoryOrdersCache;
+  }
   try {
     const data = localStorage.getItem(ORDERS_KEY);
     if (!data) return [];
     const parsed = JSON.parse(data);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const normalized = parsed.map(normalizeOrderRecord);
+    memoryOrdersCache = normalized;
+    return normalized;
   } catch (error) {
     console.error('Failed to read orders from localStorage:', error);
     return [];
@@ -162,13 +234,8 @@ export const saveOrder = async (order: Order) => {
   }
 
   // Try to save locally first
-  const orders = getOrders();
-  orders.push(order);
-  try {
-    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-  } catch (error) {
-    console.warn('Failed to save order to localStorage (likely full):', error);
-  }
+  const orders = [...getOrders(), order];
+  persistOrders(orders);
   
   // Save to Supabase
   try {
@@ -221,12 +288,12 @@ export const saveOrder = async (order: Order) => {
 };
 
 export const updateOrderStatus = async (orderId: string, status: Order['status']) => {
-  const orders = getOrders();
+  const orders = [...getOrders()];
   const index = orders.findIndex(o => o.id === orderId);
   if (index !== -1) {
     const previousStatus = orders[index].status;
-    orders[index].status = status;
-    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+    orders[index] = { ...orders[index], status };
+    persistOrders(orders);
     
     try {
       await supabase.from('orders').update({ status }).eq('id', orderId);
@@ -246,15 +313,31 @@ export const updateOrderStatus = async (orderId: string, status: Order['status']
 };
 
 export const updateOrderPrice = async (orderId: string, totalPrice: number, deliveryFee: number) => {
-  const orders = getOrders();
+  const safeTotal = Number((Number(totalPrice) || 0).toFixed(2));
+  const safeFee = Number((Number(deliveryFee) || 0).toFixed(2));
+  localPriceOverrides[orderId] = { totalPrice: safeTotal, deliveryFee: safeFee };
+
+  const orders = [...getOrders()];
   const index = orders.findIndex(o => o.id === orderId);
   if (index !== -1) {
-    orders[index].totalPrice = totalPrice;
-    orders[index].deliveryFee = deliveryFee;
-    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+    orders[index] = {
+      ...orders[index],
+      totalPrice: safeTotal,
+      deliveryFee: safeFee
+    };
+    persistOrders(orders);
     
     try {
-      await supabase.from('orders').update({ totalPrice, deliveryFee }).eq('id', orderId);
+      const { error } = await supabase
+        .from('orders')
+        .update({ totalPrice: safeTotal, deliveryFee: safeFee })
+        .eq('id', orderId);
+      if (error) {
+        await supabase
+          .from('orders')
+          .update({ totalprice: safeTotal, deliveryfee: safeFee } as any)
+          .eq('id', orderId);
+      }
     } catch (error) {
       console.error('Supabase updateOrderPrice error:', error);
     }
@@ -265,7 +348,7 @@ export const updateOrderPrice = async (orderId: string, totalPrice: number, deli
       type: 'QUOTE_UPDATED',
       orderId,
       order: orders[index],
-      extra: { totalPrice, deliveryFee }
+      extra: { totalPrice: safeTotal, deliveryFee: safeFee }
     }).catch(err => console.warn('Make.com auto-sync failed for price update:', err));
   }
 };
@@ -318,11 +401,11 @@ export const updateOrderFeedback = async (
 };
 
 export const updateOrderDetails = async (orderId: string, updates: Partial<Order>) => {
-  const orders = getOrders();
+  const orders = [...getOrders()];
   const index = orders.findIndex(o => o.id === orderId);
   if (index !== -1) {
     orders[index] = { ...orders[index], ...updates };
-    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+    persistOrders(orders);
     
     try {
       await supabase.from('orders').update(updates).eq('id', orderId);
@@ -344,7 +427,8 @@ export const updateOrderDetails = async (orderId: string, updates: Partial<Order
 export const deleteOrder = async (orderId: string) => {
   const orders = getOrders();
   const filtered = orders.filter(o => o.id !== orderId);
-  localStorage.setItem(ORDERS_KEY, JSON.stringify(filtered));
+  delete localPriceOverrides[orderId];
+  persistOrders(filtered);
   
   try {
     await supabase.from('orders').delete().eq('id', orderId);
@@ -504,10 +588,28 @@ export const seedPastries = async (pastries: any[]) => {
 // ==========================================
 export const INVOICES_KEY = 'sweettrack_invoices';
 
+const persistInvoices = (invoices: Invoice[]) => {
+  memoryInvoicesCache = invoices;
+  try {
+    localStorage.setItem(INVOICES_KEY, JSON.stringify(invoices));
+  } catch (e) {
+    console.warn('Failed to persist invoices to localStorage (kept in memory cache):', e);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('invoices_updated'));
+  }
+};
+
 export const getInvoices = (): Invoice[] => {
+  if (memoryInvoicesCache) {
+    return memoryInvoicesCache;
+  }
   try {
     const data = localStorage.getItem(INVOICES_KEY);
-    return data ? JSON.parse(data) : [];
+    const parsed = data ? JSON.parse(data) : [];
+    const list = Array.isArray(parsed) ? parsed : [];
+    memoryInvoicesCache = list;
+    return list;
   } catch (e) {
     console.error('Failed to parse invoices:', e);
     return [];
@@ -526,14 +628,29 @@ export const generateInvoiceNumber = (): string => {
   const currentYear = new Date().getFullYear();
   const invoices = getInvoices();
   const yearInvoices = invoices.filter(inv => inv.invoiceNumber && inv.invoiceNumber.startsWith(`INV-${currentYear}`));
-  const nextSeq = yearInvoices.length + 1;
-  return `INV-${currentYear}-${String(nextSeq).padStart(3, '0')}`;
+  let nextSeq = yearInvoices.length + 1;
+  let candidate = `INV-${currentYear}-${String(nextSeq).padStart(3, '0')}`;
+  while (invoices.some(inv => inv.invoiceNumber === candidate)) {
+    nextSeq += 1;
+    candidate = `INV-${currentYear}-${String(nextSeq).padStart(3, '0')}`;
+  }
+  return candidate;
 };
 
 export const buildInvoiceItemsFromOrder = (order: Order): InvoiceItem[] => {
   const items: InvoiceItem[] = [];
   const storedPastries = getStoredPastries() || PASTRIES;
-  const baseOrderPrice = Math.max(0, Number(order.totalPrice || 0) - Number(order.deliveryFee || 0));
+  const rawTotal = Number(order.totalPrice ?? (order as any).totalprice ?? 0) || 0;
+  const rawFee = Number(order.deliveryFee ?? (order as any).deliveryfee ?? 0) || 0;
+  const baseOrderPrice = Math.max(0, Number((rawTotal - rawFee).toFixed(2)));
+
+  const normalizedCategory = String(order.category || 'Cake').toLowerCase().trim();
+  const hasCakeSpecs = Boolean(order.flavor || order.size || order.numberOfTiers || order.messageOnCake);
+  const includesCake =
+    normalizedCategory === 'cake' ||
+    normalizedCategory === 'both' ||
+    normalizedCategory.includes('cake') ||
+    (!normalizedCategory && hasCakeSpecs);
 
   const pastryLines = (order.pastries || []).map((p: any, idx: number) => {
     const def = storedPastries.find((pd: any) => pd.id === p.id);
@@ -576,9 +693,9 @@ export const buildInvoiceItemsFromOrder = (order: Order): InvoiceItem[] => {
     };
   });
 
-  // If this is a Pastries order (or Both without cake pricing) and order.totalPrice has an inserted base price,
-  // ensure unpriced or order-level-priced snack items receive their share and compute price / quantity.
-  if (order.category === 'Pastries' && pastryLines.length > 0 && baseOrderPrice > 0) {
+  // If this is a Pastries-only order and order.totalPrice has an inserted base price,
+  // distribute unpriced or order-level-priced snack items proportionally and compute price / quantity.
+  if (normalizedCategory === 'pastries' && pastryLines.length > 0 && baseOrderPrice > 0) {
     const resolvedSum = pastryLines.reduce((sum, l) => sum + l.total, 0);
     const unpricedLines = pastryLines.filter(l => !l.hasExplicitPrice && (l.qty > 0 || pastryLines.length === 1));
 
@@ -610,7 +727,7 @@ export const buildInvoiceItemsFromOrder = (order: Order): InvoiceItem[] => {
   }
 
   // Cake line item
-  if (order.category === 'Cake' || order.category === 'Both') {
+  if (includesCake) {
     const cakeDesc = [
       'Bespoke Luxury Cake',
       order.flavor ? `Flavor: ${order.flavor}` : '',
@@ -649,6 +766,17 @@ export const buildInvoiceItemsFromOrder = (order: Order): InvoiceItem[] => {
     });
   }
 
+  // Ultimate fallback if neither cake nor pastry matched
+  if (items.length === 0) {
+    items.push({
+      id: 'item_commission_' + Date.now(),
+      description: 'Bespoke Luxury Cake Commission',
+      quantity: 1,
+      unitPrice: baseOrderPrice,
+      total: baseOrderPrice
+    });
+  }
+
   return items;
 };
 
@@ -661,10 +789,9 @@ export const refreshDraftInvoiceFromOrder = (order: Order, forceRefresh = false)
   if (newItems.length === 0) return existing;
 
   const subtotal = Number(newItems.reduce((sum, it) => sum + (Number(it.total) || 0), 0).toFixed(2));
+  const orderFee = Number(order.deliveryFee ?? (order as any).deliveryfee ?? 0) || 0;
   const deliveryCharge =
-    typeof order.deliveryFee === 'number' && (order.deliveryFee > 0 || forceRefresh)
-      ? order.deliveryFee
-      : Number(existing.deliveryCharge || 0);
+    orderFee > 0 || forceRefresh ? orderFee : Number(existing.deliveryCharge || 0);
   const discountValue = Number(existing.discountValue || 0);
   const discountAmount = existing.discountType === 'percentage'
     ? Number((subtotal * (discountValue / 100)).toFixed(2))
@@ -686,16 +813,11 @@ export const refreshDraftInvoiceFromOrder = (order: Order, forceRefresh = false)
     updatedAt: new Date().toISOString()
   };
 
-  const invoices = getInvoices();
+  const invoices = [...getInvoices()];
   const idx = invoices.findIndex(i => i.id === existing.id || i.invoiceNumber === existing.invoiceNumber);
   if (idx !== -1) {
     invoices[idx] = updatedInvoice;
-    try {
-      localStorage.setItem(INVOICES_KEY, JSON.stringify(invoices));
-      window.dispatchEvent(new Event('invoices_updated'));
-    } catch (e) {
-      console.warn('Failed to persist refreshed draft invoice:', e);
-    }
+    persistInvoices(invoices);
     try {
       void supabase.from('invoices').upsert(updatedInvoice);
     } catch (err) {
@@ -706,11 +828,15 @@ export const refreshDraftInvoiceFromOrder = (order: Order, forceRefresh = false)
   return updatedInvoice;
 };
 
-export const createInvoiceFromOrder = (order: Order): Invoice => {
+export const createInvoiceFromOrder = (order: Order, persistDraft = true): Invoice => {
   const existing = getInvoiceByOrderId(order.id);
   if (existing) {
-    if (existing.status === 'Draft' && (existing.subtotal || 0) === 0) {
-      const refreshed = refreshDraftInvoiceFromOrder(order);
+    const orderBase = Math.max(0, Number(order.totalPrice ?? 0) - Number(order.deliveryFee ?? 0));
+    if (
+      existing.status === 'Draft' &&
+      ((existing.subtotal || 0) === 0 || (existing.items?.length || 0) === 0 || (orderBase > 0 && Math.abs((existing.subtotal || 0) - orderBase) > 0.01))
+    ) {
+      const refreshed = refreshDraftInvoiceFromOrder(order, true);
       if (refreshed) return refreshed;
     }
     return existing;
@@ -720,10 +846,10 @@ export const createInvoiceFromOrder = (order: Order): Invoice => {
   const items = buildInvoiceItemsFromOrder(order);
 
   const subtotal = Number(items.reduce((sum, it) => sum + it.total, 0).toFixed(2));
-  const deliveryCharge = order.deliveryFee || 0;
+  const deliveryCharge = Number(order.deliveryFee ?? (order as any).deliveryfee ?? 0) || 0;
   const total = Number((subtotal + deliveryCharge).toFixed(2));
 
-  return {
+  const created: Invoice = {
     id: 'inv_' + Math.random().toString(36).substring(2, 10),
     invoiceNumber: generateInvoiceNumber(),
     orderId: order.id,
@@ -751,10 +877,22 @@ export const createInvoiceFromOrder = (order: Order): Invoice => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
+
+  if (persistDraft) {
+    const invoices = [created, ...getInvoices()];
+    persistInvoices(invoices);
+    try {
+      void supabase.from('invoices').upsert(created);
+    } catch (err) {
+      console.warn('Supabase draft create sync note:', err);
+    }
+  }
+
+  return created;
 };
 
 export const saveInvoice = async (invoice: Invoice): Promise<{ success: boolean; invoice: Invoice; error?: any }> => {
-  const invoices = getInvoices();
+  const invoices = [...getInvoices()];
   const index = invoices.findIndex(i => i.id === invoice.id || i.invoiceNumber === invoice.invoiceNumber);
 
   const updatedInvoice: Invoice = {
@@ -768,12 +906,7 @@ export const saveInvoice = async (invoice: Invoice): Promise<{ success: boolean;
     invoices.unshift(updatedInvoice);
   }
 
-  try {
-    localStorage.setItem(INVOICES_KEY, JSON.stringify(invoices));
-    window.dispatchEvent(new Event('invoices_updated'));
-  } catch (e) {
-    console.warn('Failed to save invoice to localStorage:', e);
-  }
+  persistInvoices(invoices);
 
   // Sync to Supabase if table exists
   try {
@@ -830,26 +963,28 @@ export const saveInvoice = async (invoice: Invoice): Promise<{ success: boolean;
 };
 
 export const updateInvoiceStatus = async (invoiceId: string, status: InvoiceStatus) => {
-  const invoices = getInvoices();
+  const invoices = [...getInvoices()];
   const index = invoices.findIndex(i => i.id === invoiceId);
   if (index !== -1) {
-    invoices[index].status = status;
-    invoices[index].updatedAt = new Date().toISOString();
-    localStorage.setItem(INVOICES_KEY, JSON.stringify(invoices));
-    window.dispatchEvent(new Event('invoices_updated'));
+    const updated = {
+      ...invoices[index],
+      status,
+      updatedAt: new Date().toISOString()
+    };
+    invoices[index] = updated;
+    persistInvoices(invoices);
     try {
-      await supabase.from('invoices').update({ status, updatedAt: invoices[index].updatedAt }).eq('id', invoiceId);
+      await supabase.from('invoices').update({ status, updatedAt: updated.updatedAt }).eq('id', invoiceId);
     } catch (e) {
       console.warn('Supabase updateInvoiceStatus note:', e);
     }
-    await saveInvoice(invoices[index]);
+    await saveInvoice(updated);
   }
 };
 
 export const deleteInvoice = async (invoiceId: string) => {
   const invoices = getInvoices().filter(i => i.id !== invoiceId);
-  localStorage.setItem(INVOICES_KEY, JSON.stringify(invoices));
-  window.dispatchEvent(new Event('invoices_updated'));
+  persistInvoices(invoices);
   try {
     await supabase.from('invoices').delete().eq('id', invoiceId);
   } catch (e) {

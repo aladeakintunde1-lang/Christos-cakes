@@ -117,6 +117,7 @@ const AdminPortal: React.FC = () => {
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [invoiceFilter, setInvoiceFilter] = useState<'All' | 'Draft' | 'Issued' | 'Paid'>('All');
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
+  const [orderPriceDrafts, setOrderPriceDrafts] = useState<Record<string, { base: string; fee: string }>>({});
   
   // Initialize viewMode from URL query param if present
   const [viewMode, setViewMode] = useState<'Orders' | 'Invoices' | 'Gallery' | 'Insights' | 'Settings'>(() => {
@@ -475,14 +476,49 @@ const AdminPortal: React.FC = () => {
     setInvoices(getInvoices());
   };
 
-  const handleOpenInvoiceModal = (inv: Invoice) => {
+  const commitOrderPrice = async (order: Order, overrideBase?: string, overrideFee?: string): Promise<Order> => {
+    const draft = orderPriceDrafts[order.id];
+    const currentBase = Math.max(0, Number(order.totalPrice || 0) - Number(order.deliveryFee || 0));
+    const currentFee = Number(order.deliveryFee || 0);
+
+    const baseVal = overrideBase !== undefined ? overrideBase : (draft ? draft.base : String(currentBase));
+    const feeVal = overrideFee !== undefined ? overrideFee : (draft ? draft.fee : String(currentFee));
+
+    const parsedBase = Math.max(0, Number((parseFloat(baseVal) || 0).toFixed(2)));
+    const parsedFee = Math.max(0, Number((parseFloat(feeVal) || 0).toFixed(2)));
+    const nextTotal = Number((parsedBase + parsedFee).toFixed(2));
+
+    await updateOrderPrice(order.id, nextTotal, parsedFee);
+    const updatedOrder: Order = { ...order, totalPrice: nextTotal, deliveryFee: parsedFee };
+    refreshDraftInvoiceFromOrder(updatedOrder, true);
+
+    setOrderPriceDrafts(prev => {
+      if (!prev[order.id]) return prev;
+      const next = { ...prev };
+      delete next[order.id];
+      return next;
+    });
+
+    setOrders(getOrders().sort((a, b) => new Date(a.deliveryDate).getTime() - new Date(b.deliveryDate).getTime()));
+    setInvoices(getInvoices());
+    return updatedOrder;
+  };
+
+  const handleOpenInvoiceModal = async (inv: Invoice) => {
     let targetInv = inv;
-    if (inv.status === 'Draft' && (inv.subtotal || 0) === 0) {
-      const linkedOrder = orders.find(
-        o => o.id === inv.orderId || o.orderNumber === inv.orderNumber
-      );
-      if (linkedOrder) {
-        const refreshed = refreshDraftInvoiceFromOrder(linkedOrder);
+    const latestOrders = getOrders();
+    let linkedOrder = latestOrders.find(
+      o => o.id === inv.orderId || o.orderNumber === inv.orderNumber
+    );
+
+    if (linkedOrder && orderPriceDrafts[linkedOrder.id]) {
+      linkedOrder = await commitOrderPrice(linkedOrder);
+    }
+
+    if (linkedOrder && inv.status === 'Draft') {
+      const orderBase = Math.max(0, Number(linkedOrder.totalPrice || 0) - Number(linkedOrder.deliveryFee || 0));
+      if ((inv.subtotal || 0) === 0 || (orderBase > 0 && Math.abs((inv.subtotal || 0) - orderBase) > 0.01)) {
+        const refreshed = refreshDraftInvoiceFromOrder(linkedOrder, true);
         if (refreshed) {
           targetInv = refreshed;
           setInvoices(getInvoices());
@@ -493,8 +529,13 @@ const AdminPortal: React.FC = () => {
     setIsInvoiceModalOpen(true);
   };
 
-  const handleCreateInvoiceForOrder = (order: Order) => {
-    const inv = createInvoiceFromOrder(order);
+  const handleCreateInvoiceForOrder = async (order: Order) => {
+    let targetOrder = getOrders().find(o => o.id === order.id) || order;
+    if (orderPriceDrafts[order.id]) {
+      targetOrder = await commitOrderPrice(targetOrder);
+    }
+    const inv = createInvoiceFromOrder(targetOrder, true);
+    setInvoices(getInvoices());
     setSelectedInvoice(inv);
     setIsInvoiceModalOpen(true);
   };
@@ -2341,15 +2382,27 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                       <div>
                         <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Base Price (£)</label>
                         <input 
-                          type="number" 
+                          type="number"
+                          step="0.01"
+                          min="0"
                           className="w-full p-3 bg-white border border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-pink-300"
-                          defaultValue={order.totalPrice ? (order.totalPrice - (order.deliveryFee || 0)) : 0}
+                          value={
+                            orderPriceDrafts[order.id]?.base ??
+                            String(Math.max(0, Number(order.totalPrice || 0) - Number(order.deliveryFee || 0)))
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const fallbackFee = String(Number(order.deliveryFee || 0));
+                            setOrderPriceDrafts(prev => ({
+                              ...prev,
+                              [order.id]: {
+                                base: val,
+                                fee: prev[order.id]?.fee ?? fallbackFee
+                              }
+                            }));
+                          }}
                           onBlur={async (e) => {
-                            const base = parseFloat(e.target.value) || 0;
-                            const fee = order.deliveryFee || 0;
-                            await updateOrderPrice(order.id, base + fee, fee);
-                            refreshDraftInvoiceFromOrder({ ...order, totalPrice: base + fee, deliveryFee: fee }, true);
-                            await refreshData();
+                            await commitOrderPrice(order, e.target.value, undefined);
                             setLastAction('Price updated');
                             setTimeout(() => setLastAction(null), 2000);
                           }}
@@ -2358,32 +2411,63 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                       <div>
                         <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Delivery Fee (£)</label>
                         <input 
-                          type="number" 
+                          type="number"
+                          step="0.01"
+                          min="0"
                           className="w-full p-3 bg-white border border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-pink-300"
-                          defaultValue={order.deliveryFee || 0}
+                          value={orderPriceDrafts[order.id]?.fee ?? String(Number(order.deliveryFee || 0))}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const fallbackBase = String(Math.max(0, Number(order.totalPrice || 0) - Number(order.deliveryFee || 0)));
+                            setOrderPriceDrafts(prev => ({
+                              ...prev,
+                              [order.id]: {
+                                base: prev[order.id]?.base ?? fallbackBase,
+                                fee: val
+                              }
+                            }));
+                          }}
                           onBlur={async (e) => {
-                            const fee = parseFloat(e.target.value) || 0;
-                            const base = (order.totalPrice || 0) - (order.deliveryFee || 0);
-                            await updateOrderPrice(order.id, base + fee, fee);
-                            refreshDraftInvoiceFromOrder({ ...order, totalPrice: base + fee, deliveryFee: fee }, true);
-                            await refreshData();
+                            await commitOrderPrice(order, undefined, e.target.value);
                             setLastAction('Delivery fee updated');
                             setTimeout(() => setLastAction(null), 2000);
                           }}
                         />
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await commitOrderPrice(order);
+                          setLastAction('✓ Price & draft invoice saved');
+                          setTimeout(() => setLastAction(null), 2500);
+                        }}
+                        className="w-full bg-white hover:bg-pink-50 text-slate-700 border border-slate-200 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                      >
+                        <Save className="h-3.5 w-3.5 text-pink-600" />
+                        Save Price
+                      </button>
                       
                       <button 
-                        disabled={!order.totalPrice || order.totalPrice <= 0}
+                        disabled={(() => {
+                          const draft = orderPriceDrafts[order.id];
+                          const liveTotal = draft
+                            ? (parseFloat(draft.base) || 0) + (parseFloat(draft.fee) || 0)
+                            : (order.totalPrice || 0);
+                          return liveTotal <= 0;
+                        })()}
                         onClick={async () => {
+                          const latestOrder = orderPriceDrafts[order.id]
+                            ? await commitOrderPrice(order)
+                            : (getOrders().find(o => o.id === order.id) || order);
                           const activeUrl = getMakeWebhookUrl() || activeWebhookUrl;
                           if (activeUrl) {
                             try {
                               const res = await syncAutomationUpdate({
                                 event: 'order.sent_to_client',
                                 type: 'SEND_ORDER',
-                                order,
-                                orderId: order.id,
+                                order: latestOrder,
+                                orderId: latestOrder.id,
                                 force: true
                               });
                               if (res.success) {
@@ -2408,7 +2492,7 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
 
                       {/* Invoice Link / Generator on Order Card */}
                       {(() => {
-                        const linkedInvoice = getInvoiceByOrderId(order.id);
+                        const linkedInvoice = invoices.find(inv => inv.orderId === order.id) || getInvoiceByOrderId(order.id);
                         if (linkedInvoice) {
                           return (
                             <div className="pt-3 mt-3 border-t border-pink-100/70">
@@ -2427,6 +2511,7 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                               </div>
                               <div className="grid grid-cols-2 gap-2">
                                 <button
+                                  type="button"
                                   onClick={() => handleOpenInvoiceModal(linkedInvoice)}
                                   className="bg-white hover:bg-pink-50 text-pink-700 border border-pink-200 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                                 >
@@ -2434,7 +2519,15 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                                   Edit Invoice
                                 </button>
                                 <button
-                                  onClick={() => navigate(`/invoice/${linkedInvoice.id}`)}
+                                  type="button"
+                                  onClick={async () => {
+                                    let latestInv = linkedInvoice;
+                                    if (orderPriceDrafts[order.id]) {
+                                      await commitOrderPrice(order);
+                                      latestInv = getInvoiceByOrderId(order.id) || linkedInvoice;
+                                    }
+                                    navigate(`/invoice/${latestInv.id}`);
+                                  }}
                                   className="bg-slate-900 hover:bg-black text-white py-2.5 rounded-xl text-[9px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                                 >
                                   <Printer className="h-3 w-3" />
@@ -2447,6 +2540,7 @@ ON CONFLICT (id) DO UPDATE SET role = 'admin';`}
                           return (
                             <div className="pt-3 mt-3 border-t border-pink-100/70">
                               <button
+                                type="button"
                                 onClick={() => handleCreateInvoiceForOrder(order)}
                                 className="w-full bg-pink-50 hover:bg-pink-100 text-pink-800 border border-pink-200 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
                               >
