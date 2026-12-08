@@ -94,6 +94,34 @@ const Navigation = ({ role, setRole }: { role: UserRole; setRole: (r: UserRole) 
   );
 };
 
+const AppShell: React.FC<{ role: UserRole; setRole: (r: UserRole) => void }> = ({ role, setRole }) => {
+  const location = useLocation();
+  const isInvoicePage = location.pathname.startsWith('/invoice');
+
+  return (
+    <div className={isInvoicePage ? 'min-h-screen bg-slate-100/60 print:min-h-0 print:bg-white' : 'min-h-screen flex flex-col soft-pink-bg print:min-h-0 print:bg-white'}>
+      <Navigation role={role} setRole={setRole} />
+      <main
+        className={
+          isInvoicePage
+            ? 'w-full print:p-0 print:m-0'
+            : 'flex-grow max-w-5xl mx-auto w-full px-4 pt-8 pb-24 md:pb-16 md:pt-32 print:p-0 print:m-0 print:max-w-full'
+        }
+      >
+        <Routes>
+          <Route path="/" element={<CustomerPortal />} />
+          <Route path="/order" element={<OrderForm />} />
+          <Route path="/admin" element={<AdminPortal />} />
+          <Route path="/order/:orderId" element={<OrderView />} />
+          <Route path="/invoice/:invoiceId" element={<InvoicePrintView />} />
+          {/* Fallback for any unknown route to boutique */}
+          <Route path="*" element={<CustomerPortal />} />
+        </Routes>
+      </main>
+    </div>
+  );
+};
+
 const App: React.FC = () => {
   const [role, setRole] = useState<UserRole>(UserRole.CUSTOMER);
 
@@ -113,20 +141,7 @@ const App: React.FC = () => {
     <ErrorBoundary>
       <Router>
         <HashRedirector />
-        <div className="min-h-screen flex flex-col soft-pink-bg">
-          <Navigation role={role} setRole={setRole} />
-          <main className="flex-grow max-w-5xl mx-auto w-full px-4 pt-8 pb-24 md:pb-16 md:pt-32">
-            <Routes>
-              <Route path="/" element={<CustomerPortal />} />
-              <Route path="/order" element={<OrderForm />} />
-              <Route path="/admin" element={<AdminPortal />} />
-              <Route path="/order/:orderId" element={<OrderView />} />
-              <Route path="/invoice/:invoiceId" element={<InvoicePrintView />} />
-              {/* Fallback for any unknown route to boutique */}
-              <Route path="*" element={<CustomerPortal />} />
-            </Routes>
-          </main>
-        </div>
+        <AppShell role={role} setRole={setRole} />
       </Router>
     </ErrorBoundary>
   );

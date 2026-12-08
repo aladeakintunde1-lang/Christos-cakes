@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Printer, ChevronLeft, CreditCard } from 'lucide-react';
 import { getInvoiceById, getOwnerSettings, getOrders, refreshDraftInvoiceFromOrder } from '../utils/storage';
@@ -6,12 +6,15 @@ import { Invoice, OwnerProfile } from '../types';
 import { PICKUP_ADDRESS, SHOP_POSTCODE } from '../constants';
 
 const CHRISTOS_CAKES_LOGO = '/assets/aistudio/image_25b19251.png';
+const MAX_SINGLE_PAGE_PRINT_HEIGHT_PX = 920;
 
 export const InvoicePrintView: React.FC = () => {
   const { invoiceId } = useParams<{ invoiceId: string }>();
   const navigate = useNavigate();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [ownerInfo] = useState<OwnerProfile>(getOwnerSettings());
+  const [printZoom, setPrintZoom] = useState<number>(1);
+  const sheetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (invoiceId) {
@@ -32,7 +35,52 @@ export const InvoicePrintView: React.FC = () => {
     }
   }, [invoiceId]);
 
+  const applySinglePagePrintScale = () => {
+    const el = sheetRef.current;
+    if (!el) return;
+    // Measure natural height at printable A4 width (~748px) and scale down if a long invoice exceeds 1 page
+    const prevWidth = el.style.width;
+    const prevMaxWidth = el.style.maxWidth;
+    el.style.zoom = '1';
+    if (el.offsetWidth < 680) {
+      el.style.width = '748px';
+      el.style.maxWidth = '748px';
+    }
+    const measuredHeight = el.scrollHeight;
+    el.style.width = prevWidth;
+    el.style.maxWidth = prevMaxWidth;
+
+    if (measuredHeight > MAX_SINGLE_PAGE_PRINT_HEIGHT_PX) {
+      const scale = Math.max(0.4, Number((MAX_SINGLE_PAGE_PRINT_HEIGHT_PX / measuredHeight).toFixed(3)));
+      el.style.zoom = String(scale);
+      setPrintZoom(scale);
+    } else {
+      el.style.zoom = '1';
+      setPrintZoom(1);
+    }
+  };
+
+  const resetPrintScale = () => {
+    const el = sheetRef.current;
+    if (el) {
+      el.style.zoom = '';
+    }
+    setPrintZoom(1);
+  };
+
+  useEffect(() => {
+    const onBeforePrint = () => applySinglePagePrintScale();
+    const onAfterPrint = () => resetPrintScale();
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, [invoice]);
+
   const handlePrint = () => {
+    applySinglePagePrintScale();
     window.print();
   };
 
@@ -79,7 +127,11 @@ export const InvoicePrintView: React.FC = () => {
       </div>
 
       {/* Main Printable Document Sheet (Single-Page A4 Layout) */}
-      <div className="relative max-w-4xl mx-auto bg-white shadow-2xl rounded-[2rem] border border-slate-200/80 overflow-hidden print:shadow-none print:border-none print:m-0 print:rounded-none print:max-w-full print:w-full print:break-inside-avoid">
+      <div
+        ref={sheetRef}
+        style={printZoom < 1 ? { zoom: printZoom } : undefined}
+        className="invoice-print-sheet relative max-w-4xl mx-auto bg-white shadow-2xl rounded-[2rem] border border-slate-200/80 overflow-hidden print:shadow-none print:border-none print:m-0 print:rounded-none print:max-w-full print:w-full"
+      >
         {/* Centered Christos Cakes Logo Watermark */}
         <div
           className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-0 overflow-hidden"
@@ -95,11 +147,11 @@ export const InvoicePrintView: React.FC = () => {
         {/* Top Decorative Stripe */}
         <div className="relative z-10 h-2 w-full bg-gradient-to-r from-pink-600 via-rose-500 to-pink-700 print:h-1.5" />
 
-        <div className="relative z-10 p-6 sm:p-10 print:px-7 print:py-5 space-y-6 print:space-y-4">
+        <div className="relative z-10 p-6 sm:p-10 print:px-6 print:py-4 space-y-6 print:space-y-3">
           {/* Header */}
-          <div className="flex flex-col sm:flex-row print:flex-row justify-between items-start sm:items-center print:items-center gap-5 pb-6 print:pb-4 border-b border-slate-100">
+          <div className="flex flex-col sm:flex-row print:flex-row justify-between items-start sm:items-center print:items-center gap-5 pb-6 print:pb-3 border-b border-slate-100">
             <div className="flex items-center gap-5 print:gap-4">
-              <div className="w-[74px] h-[84px] print:w-[64px] print:h-[72px] bg-white rounded-xl border border-slate-100 flex items-center justify-center overflow-hidden shrink-0 print:border-slate-200">
+              <div className="w-[74px] h-[84px] print:w-[60px] print:h-[68px] bg-white rounded-xl border border-slate-100 flex items-center justify-center overflow-hidden shrink-0 print:border-slate-200">
                 <img
                   src={CHRISTOS_CAKES_LOGO}
                   alt="Christos Cakes Logo"

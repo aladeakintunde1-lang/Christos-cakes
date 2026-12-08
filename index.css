@@ -58,17 +58,26 @@
 
 @media print {
   @page {
-    margin: 7mm;
+    margin: 6mm;
     size: A4 portrait;
   }
   html,
-  body {
+  body,
+  #root {
     height: auto !important;
+    min-height: 0 !important;
     background: white !important;
     padding: 0 !important;
     margin: 0 !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+  .invoice-print-sheet {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    break-after: avoid;
+    page-break-after: avoid;
   }
   .print-no-bg {
     background: transparent !important;
